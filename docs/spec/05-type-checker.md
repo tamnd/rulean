@@ -28,7 +28,7 @@ The rules are:
 
 - Engine F records, for each "equal" answer, the rules it used (a small bit set, not a full trace).
 - A rule that a cache saves still counts. Engine F keeps the unfolding of a constant in a slot and the result of `force` in a cache, and both live across the queries of a declaration. So a slot hit records a delta step, and a hit in the `force` cache records the rules of the steps that it saves.
-- If the set contains a type-directed rule (proof irrelevance, structure eta, unit-like, string expansion) together with a delta step on the same query, engine R confirms the answer.
+- If the set contains a type-directed rule together with a delta step on the same query, engine R confirms the answer. The set has one bit for proof irrelevance (`F_IRREL`), one for a K-like reduction or a structure eta of the major premise of a recursor (`F_REC`), and one for structure eta and unit-like in `conv` (`F_ETA`). Engine F does not do the string expansion. The reason for each pair is in perf/04, A3.
 - If R says "not equal", the answer is "not equal". The case goes into the regression corpus.
 - In CI the confirm set is "all queries" (`--confirm=all`). That run shows how often the default confirm set is too small. The target is zero differences on the conformance corpus (11.2).
 

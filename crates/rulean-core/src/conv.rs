@@ -61,8 +61,8 @@ const SAME_BUDGET: u32 = 64;
 /// The default of `Checker::r_first_beats`: the heartbeats of an engine R query before engine F (spec perf/11.23). Engine R answers most queries of Init in fewer steps than engine F, and engine F answers the hard queries. On the 42 Arena perf tests, a budget of 1024 with `R_INTERNS` 1024 makes `loop-unfolded-once` 17% faster and `proj-lazy-struct` 4 times faster, and no test more than 10% slower.
 pub const R_BUDGET: u64 = 1024;
 
-/// The store interns of an engine R query before engine F. One heartbeat can copy a large term, as in the perf test `beta-ladder`, so the heartbeats alone do not bound the time of the query.
-const R_INTERNS: u64 = 1024;
+/// The store interns of an engine R query before engine F. One heartbeat can copy a large term, as in the perf test `beta-ladder`, so the heartbeats alone do not bound the time of the query. On Std, 1024 stopped engine R on 3407 queries that engine R answers in fewer instructions than engine F, and engine F mode used 150.9 G in place of 142.8 G with 16384 (spec perf/11.27).
+const R_INTERNS: u64 = 16384;
 
 /// The largest number of delta steps on the side of a taken branch in `conv_lazy_delta` (row O8 of spec 05.7.3).
 const TAKEN_STEPS: u32 = 32;

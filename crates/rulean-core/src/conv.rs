@@ -37,6 +37,12 @@ pub struct FStats {
     pub fallback: u64,
     /// The equalities of engine F that engine R confirmed (`--confirm all`).
     pub confirmed: u64,
+    /// The confirmations with proof irrelevance in the query.
+    pub c_irrel: u64,
+    /// The confirmations with a type-directed recursor step in the query.
+    pub c_rec: u64,
+    /// The confirmations with structure eta or the unit-like rule in the query.
+    pub c_eta: u64,
     /// The equalities of engine F that engine R did not confirm. The answer is then "not equal".
     pub disagree: u64,
     /// The queries where engine F stopped with a fault, and engine R decided the query.
@@ -69,10 +75,36 @@ const OFFSET_DEPTH: u32 = 2;
 
 /// A bit of `Checker::f_bits`: the query used a delta step.
 pub(crate) const F_DELTA: u32 = 1;
-/// A bit of `Checker::f_bits`: the query used a type-directed rule (K-like reduction or structure eta of a major premise).
-pub(crate) const F_TYPED: u32 = 2;
+/// A bit of `Checker::f_bits`: the query used proof irrelevance.
+pub(crate) const F_IRREL: u32 = 2;
+/// A bit of `Checker::f_bits`: a recursor step used a type-directed rule on its major premise (K-like reduction or structure eta).
+pub(crate) const F_REC: u32 = 4;
+/// A bit of `Checker::f_bits`: the query used structure eta or the rule for unit-like types in `conv`.
+pub(crate) const F_ETA: u32 = 8;
+/// The bits of the type-directed rules.
+pub(crate) const F_TYPED: u32 = F_IRREL | F_REC | F_ETA;
+
+/// True if engine R must confirm an "equal" answer of engine F with the bits `bits` of `f_bits` (the confirm set of spec 05.1).
+pub(crate) fn in_confirm_set(bits: u32) -> bool {
+    bits & F_DELTA != 0 && bits & F_TYPED != 0
+}
 
 impl Checker {
+    /// Counts the rules of a query in the confirm set.
+    pub(crate) fn note_confirm(&mut self, confirm: bool) {
+        if confirm && in_confirm_set(self.f_bits) {
+            if self.f_bits & F_IRREL != 0 {
+                self.f_stats.c_irrel += 1;
+            }
+            if self.f_bits & F_REC != 0 {
+                self.f_stats.c_rec += 1;
+            }
+            if self.f_bits & F_ETA != 0 {
+                self.f_stats.c_eta += 1;
+            }
+        }
+    }
+
     /// `is_def_eq` with engine F first (spec 05.1). The sub-queries of a query, in engine F or in engine R, use engine R only.
     ///
     /// An "equal" answer of engine F is final, but engine R confirms it if the query used both a type-directed rule and a delta step (the confirm set of spec 05.1), or if `confirm_all` is true. A "not equal" answer of engine F is only a hint, so engine R decides the query. If engine F stops with a fault, the fault is removed and engine R decides the query.
@@ -120,7 +152,8 @@ impl Checker {
             return self.is_def_eq_r(t, s);
         }
         self.f_stats.equal += 1;
-        let confirm = self.confirm_all || self.f_bits == F_DELTA | F_TYPED;
+        let confirm = self.confirm_all || in_confirm_set(self.f_bits);
+        self.note_confirm(confirm);
         if !confirm {
             self.note(Rule::FEqual, anon);
             return true;
@@ -243,7 +276,7 @@ impl Checker {
         self.conv_whnf(x, y)
     }
 
-    /// Proof irrelevance (spec 05.4.4 step 3 and 05.7.1). If the type of `a` is a proposition, `a` and `b` are equal when their types are equal. The rule needs the types, so it reads both values back and uses `is_def_eq_proof_irrel` of engine R. It is a type-directed rule, so it sets `F_TYPED`. Without this step, engine F compares two proofs of the same proposition by their structure, and it can unfold a proof that computes for a long time, for example a proof by `decide` on a large `Nat` literal.
+    /// Proof irrelevance (spec 05.4.4 step 3 and 05.7.1). If the type of `a` is a proposition, `a` and `b` are equal when their types are equal. The rule needs the types, so it reads both values back and uses `is_def_eq_proof_irrel` of engine R. It is a type-directed rule, so it sets `F_IRREL`. Without this step, engine F compares two proofs of the same proposition by their structure, and it can unfold a proof that computes for a long time, for example a proof by `decide` on a large `Nat` literal.
     ///
     /// The step first looks at the heads of the values. If one value is never a proof (`never_proof`), the step does not apply, and the values are not read back. The step gives only "equal" or "not equal by proof irrelevance", so a skipped step can only make engine F give "not equal", and then engine R decides the query.
     fn conv_proof_irrel(&mut self, a: ValueId, b: ValueId) -> LBool {
@@ -258,7 +291,7 @@ impl Checker {
         }
         let r = self.is_def_eq_proof_irrel(ta, tb);
         if r == LBool::True {
-            self.f_bits |= F_TYPED;
+            self.f_bits |= F_IRREL;
             let anon = self.st.anon();
             self.note(Rule::ProofIrrel, anon);
         }
@@ -1077,7 +1110,7 @@ impl Checker {
         }
     }
 
-    /// Structure eta (`try_eta_struct` of the official kernel): `S.mk p1 .. pn` and `t` are equal if `t.i` and `pi` are equal for each field, and the types are equal. `S` must be a structure with no recursion and no indices, and the constructor must have all its arguments. The type check reads both values back and uses engine R, as in proof irrelevance, so the rule sets `F_TYPED`. Without this rule, engine F found `Array.mk (Array.toList x)` and `x` not equal, and engine R then checked the full query again.
+    /// Structure eta (`try_eta_struct` of the official kernel): `S.mk p1 .. pn` and `t` are equal if `t.i` and `pi` are equal for each field, and the types are equal. `S` must be a structure with no recursion and no indices, and the constructor must have all its arguments. The type check reads both values back and uses engine R, as in proof irrelevance, so the rule sets `F_ETA`. Without this rule, engine F found `Array.mk (Array.toList x)` and `x` not equal, and engine R then checked the full query again.
     fn conv_eta_struct(&mut self, t: ValueId, s: ValueId) -> bool {
         let (c, sp) = match self.vget(s) {
             Value::Neu(Head::Const(c, _), sp) => (c, sp),
@@ -1101,7 +1134,7 @@ impl Checker {
         if self.bad() || !self.is_def_eq_r(ty_t, ty_s) {
             return false;
         }
-        self.f_bits |= F_TYPED;
+        self.f_bits |= F_ETA;
         let mut ok = true;
         let mut i = 0;
         while ok && i < nfields && !self.bad() {
@@ -1115,7 +1148,7 @@ impl Checker {
         ok && !self.bad()
     }
 
-    /// The rule for unit-like types (`is_def_eq_unit_like`): two values of a structure with one constructor and no fields are equal if their types are equal. The rule needs the types, so it reads both values back and uses engine R, and it sets `F_TYPED`. A sort, a literal, a pi type and a lambda never have such a type, so these values are not read back. Without this rule, engine F found two locals of type `PUnit` not equal.
+    /// The rule for unit-like types (`is_def_eq_unit_like`): two values of a structure with one constructor and no fields are equal if their types are equal. The rule needs the types, so it reads both values back and uses engine R, and it sets `F_ETA`. A sort, a literal, a pi type and a lambda never have such a type, so these values are not read back. Without this rule, engine F found two locals of type `PUnit` not equal.
     fn conv_unit_like(&mut self, a: ValueId, b: ValueId) -> bool {
         if self.never_unit(a) || self.never_unit(b) {
             return false;
@@ -1128,7 +1161,7 @@ impl Checker {
         }
         let r = self.is_def_eq_unit_like(ta, tb);
         if r {
-            self.f_bits |= F_TYPED;
+            self.f_bits |= F_ETA;
         }
         r && !self.bad()
     }

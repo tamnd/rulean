@@ -12,7 +12,7 @@ use rulean_nat::Nat;
 use rulean_store::ids::{low, raw};
 use rulean_store::{BinderInfo, Expr, ExprId, Kind, LevelListId, Literal, NameId, NatId};
 
-use crate::conv::{F_DELTA, F_TYPED};
+use crate::conv::{F_DELTA, F_REC};
 use crate::env::ConstKind;
 use crate::expr;
 use crate::pin::{PIN_NAT, PIN_STRING};
@@ -872,7 +872,7 @@ impl Checker {
         if t2 == t || self.bad() {
             major
         } else {
-            self.f_bits |= F_TYPED;
+            self.f_bits |= F_REC;
             self.eval(EnvId::NIL, t2)
         }
     }
@@ -937,7 +937,7 @@ impl Checker {
         if t2 == t || self.bad() {
             major
         } else {
-            self.f_bits |= F_TYPED;
+            self.f_bits |= F_REC;
             self.eval(EnvId::NIL, t2)
         }
     }

@@ -423,6 +423,9 @@ fn add_f(a: &mut FStats, b: &FStats) {
     a.equal += b.equal;
     a.fallback += b.fallback;
     a.confirmed += b.confirmed;
+    a.c_irrel += b.c_irrel;
+    a.c_rec += b.c_rec;
+    a.c_eta += b.c_eta;
     a.disagree += b.disagree;
     a.faults += b.faults;
     a.infer += b.infer;

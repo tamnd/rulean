@@ -14,7 +14,7 @@ use alloc::vec::Vec;
 use rulean_store::ids::{low, raw};
 use rulean_store::{BinderInfo, Expr, ExprId, NameId, Raw};
 
-use crate::conv::{Engine, F_DELTA, F_TYPED};
+use crate::conv::{Engine, in_confirm_set};
 use crate::level;
 use crate::memo::Memo;
 use crate::tc::{Checker, ErrorKind};
@@ -330,7 +330,8 @@ impl Checker {
         if self.bad() {
             return false;
         }
-        let confirm = !self.confirm_all && self.f_bits == F_DELTA | F_TYPED;
+        let confirm = !self.confirm_all && in_confirm_set(self.f_bits);
+        self.note_confirm(confirm);
         if r && !confirm {
             return true;
         }

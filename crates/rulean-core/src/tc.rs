@@ -400,7 +400,7 @@ pub struct Checker {
     pub(crate) r_over: bool,
     /// The counts of engine F since the checker was made.
     pub f_stats: FStats,
-    /// The rules that the current engine F query used, as the bits `F_DELTA` and `F_TYPED`.
+    /// The rules that the current engine F query used, as the bits `F_DELTA`, `F_IRREL`, `F_REC` and `F_ETA`.
     pub(crate) f_bits: u32,
     /// True if engine F declined a check of the current declaration because engine R is the better engine for its term (`term_large`). Then the queries of the declaration use engine R only.
     pub(crate) f_declined: bool,

@@ -394,3 +394,18 @@ Each slot is now one record of 16 bytes: the two keys, the value and a stamp wor
 | one record for each slot | 79.6 G, 79.5 G, 79.9 G | 78.9 G, 78.9 G |
 
 The runs are interleaved. The peak memory goes down by about 30 MB, and the steps and the verdicts do not change.
+
+## 11.27 A larger intern limit for the try of engine R
+
+Spec 11.9 makes engine F the default engine only when engine F uses at most as many instructions as engine R on Init and on Std. On Std (101,146 declarations) engine F mode used 150.9 G and engine R used 140.7 G. Engine F answered 3407 queries, and engine R confirmed 2398 of these answers. A test build that gave engine R no limit in the try used 142.6 G, so the cost was in the queries that the try gave to engine F.
+
+The heartbeat limit was not the cause. With `R_BUDGET` at 4096, 16384 or 65536, the steps on Std did not change. The limit of 1024 interns stopped the try on these queries. Spec 11.23 chose this limit on Init and on the perf tests, and Std was not in the search.
+
+| `R_INTERNS` | Std, engine F | Init, engine F | Perf total, engine F |
+|---|---|---|---|
+| 1024 | 150.9 G, 73.59 M steps | 79.5 G | 107.0 G |
+| 4096 | 144.3 G, 58.96 M steps | 79.6 G | 105.7 G |
+| 16384 | 142.8 G, 56.07 M steps | 79.2 G | 105.9 G |
+| 65536 | 143.7 G, 56.07 M steps | 79.2 G | |
+
+We use 16384. Engine R mode is not changed by this limit, and it uses 140.7 G on Std and 78.9 G on Init, so engine F mode is still about 2 G above engine R on Std. The peak memory on Std goes down from 945 MB to 801 MB. The perf tests stay at 38 of 42 at most 6.0 G. Four small tests are slower, because engine R makes more terms before it stops: `beta-ladder` goes from 0.101 G to 0.114 G, `unfold-before-literal` from 0.036 G to 0.042 G, `unfold-before-literal-fallback` from 0.036 G to 0.043 G and `proj-applied-struct` from 0.041 G to 0.047 G. Each of these is less than 0.015 G, and the gain on Std is 8 G.

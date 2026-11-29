@@ -54,6 +54,8 @@ pub struct FStats {
     pub infer_ok: u64,
     /// The queries where engine R used its budget first.
     pub r_over: u64,
+    /// The queries where the engine R steps of engine F, such as proof irrelevance, used the budget `F_BEATS` or `F_INTERNS`. Engine R then decided the query.
+    pub f_over: u64,
 }
 
 /// The largest number of nodes that `same_value` visits. The check runs at each step of `conv`, and a failed check on a deep value runs again on each part of it, so a large budget costs time. On the Init export of v4.36.0, engine F uses 458 G instructions with 16, 435 G with 64, 423 G with 256 and 417 G with 1024. On the 42 Arena perf tests, the budget 256 makes `magma-list-pair-n21` slower (113.4 G to 120.6 G instructions), and 1024 makes `church-numerals` slower (0.1 G to 1.7 G).
@@ -64,6 +66,12 @@ pub const R_BUDGET: u64 = 32768;
 
 /// The store interns of an engine R query before engine F. One heartbeat can copy a large term, as in the perf test `beta-ladder`, so the heartbeats alone do not bound the time of the query. On Std, 1024 stopped engine R on 3407 queries that engine R answers in fewer instructions than engine F (spec perf/11.27). The confirmed queries of Std use at most 189,000 interns in engine R, so the limit is 262144 (spec perf/11.28).
 const R_INTERNS: u64 = 262144;
+
+/// The heartbeats of the engine R steps in one engine F query (spec perf/15). Engine F uses engine R for proof irrelevance and for the types of values, and it can try the rule at each step of a comparison. On `CategoryTheory.Sheaf.H` of Mathlib, one query of engine F used 68,147 proof irrelevance steps and 10.7 M delta steps of engine R, against 245,733 delta steps for engine R on the full declaration. If the steps use the budget, engine F stops with a fault, and engine R decides the query.
+const F_BEATS: u64 = 1 << 20;
+
+/// The limit of the store interns in one engine F query. The read back of a value for proof irrelevance makes terms in the store, and the store does not release them.
+const F_INTERNS: u64 = 1 << 22;
 
 /// The largest number of delta steps on the side of a taken branch in `conv_lazy_delta` (row O8 of spec 05.7.3).
 const TAKEN_STEPS: u32 = 32;
@@ -131,23 +139,40 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         }
         self.f_stats.queries += 1;
         let depth = self.depth;
+        let fmark = self.c_failure.len();
+        let smark = self.scope.len();
+        let beats = self.heartbeats;
         self.f_bits = 0;
         self.c_conv_failure.clear();
         self.c_conv_success.clear();
         self.eq_depth += 1;
+        self.r_lim = self.heartbeats.saturating_add(F_BEATS);
+        self.r_ilim = self.st.interns().saturating_add(F_INTERNS);
+        self.r_over = false;
         let a = self.eval(EnvId::NIL, t);
         let b = self.eval(EnvId::NIL, s);
         let f = self.conv(a, b);
+        self.r_lim = 0;
         self.eq_depth -= 1;
         let anon = self.st.anon();
         if self.bad() {
             self.fault = None;
             self.depth = depth;
             self.f_stats.faults += 1;
+            if self.r_over {
+                // The engine R steps stopped in the middle, so the failures that they cached can be wrong. The other queries of the declaration use engine R only.
+                self.r_over = false;
+                self.scope.truncate(smark);
+                self.c_failure.truncate(fmark);
+                self.f_stats.f_over += 1;
+                self.f_declined = true;
+            }
+            self.heartbeats = beats;
             self.note(Rule::FFallback, anon);
             return self.is_def_eq_r(t, s);
         }
         if !f {
+            self.heartbeats = beats;
             self.f_stats.fallback += 1;
             self.note(Rule::FFallback, anon);
             return self.is_def_eq_r(t, s);
@@ -175,6 +200,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         let fmark = self.c_failure.len();
         let depth = self.depth;
         let smark = self.scope.len();
+        let beats = self.heartbeats;
         self.r_lim = self.heartbeats.saturating_add(self.r_first_beats);
         self.r_ilim = self.st.interns().saturating_add(R_INTERNS);
         self.r_over = false;
@@ -186,6 +212,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             self.depth = depth;
             self.scope.truncate(smark);
             self.c_failure.truncate(fmark);
+            self.heartbeats = beats;
             self.f_stats.r_over += 1;
             false
         } else {

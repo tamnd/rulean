@@ -159,6 +159,27 @@ fn not_equal_goes_to_engine_r() {
     assert_eq!((s.queries, s.equal, s.fallback), (1, 0, 1));
 }
 
+/// The beats of a "not equal" query with engine F first and with engine R only. Engine F reads the values back for proof irrelevance and uses engine R for their types, but engine R decides the query, so only the beats of that query count (spec perf/15).
+fn beats_of_a_fallback(engine: Engine) -> u64 {
+    let mut t = T::new();
+    t.c.engine = engine;
+    let a = t.axiom("a", t.a_ty);
+    let b = t.axiom("b", t.a_ty);
+    let ty = t.a_ty;
+    let f = t.def("f", ty, a, 1);
+    let g = t.def("g", ty, b, 1);
+    let h = t.c.heartbeats();
+    assert!(!t.eq(f, g));
+    t.c.heartbeats() - h
+}
+
+#[test]
+fn a_fallback_counts_only_the_beats_of_engine_r() {
+    let r = beats_of_a_fallback(Engine::R);
+    assert!(r > 0);
+    assert_eq!(beats_of_a_fallback(Engine::F), r);
+}
+
 #[test]
 fn confirm_all_runs_engine_r_on_each_equality() {
     let mut t = T::new();

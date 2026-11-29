@@ -433,6 +433,7 @@ fn add_f(a: &mut FStats, b: &FStats) {
     a.infer += b.infer;
     a.infer_ok += b.infer_ok;
     a.r_over += b.r_over;
+    a.f_over += b.f_over;
 }
 
 /// Adds the counts of `b` to `a`.

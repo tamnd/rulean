@@ -24,6 +24,7 @@ rulean must be at least 10 times faster than each popular Lean 4 kernel on the s
 | 12-first-principles.md | the cost of a check from first principles, where rulean makes terms, and the design of shared values for engine F |
 | 13-shared-store.md | one frozen store for the workers of the check stage, its gate and its measured result |
 | 14-job-order.md | the order of the jobs of the check stage, the serial part of a run, and the overlap of the add stage and the check stage |
+| 15-f-budget.md | the cause of the memory failure of Mathlib with the default engine, and the budget for the engine R steps of engine F |
 
 ## Rules for this part
 

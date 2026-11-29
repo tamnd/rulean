@@ -4,7 +4,7 @@
 
 use alloc::vec::Vec;
 use rulean_store::ids::{low, raw};
-use rulean_store::{Expr, ExprId, NameId};
+use rulean_store::{Base, Expr, ExprId, NameId};
 
 use crate::expr;
 use crate::source::Source;
@@ -138,7 +138,7 @@ impl Trace {
     }
 }
 
-impl<S: Source> Checker<S> {
+impl<S: Source<B>, B: Base> Checker<S, B> {
     /// Writes an event if the trace is on, and counts an unfold if the kernel diagnostics are on.
     pub(crate) fn note(&mut self, rule: Rule, name: NameId) {
         if self.diag_on

@@ -6,7 +6,7 @@
 
 use alloc::vec::Vec;
 use rulean_store::ids::{low, raw};
-use rulean_store::{Expr, ExprId, NameId, Store};
+use rulean_store::{Base, Expr, ExprId, NameId, Store};
 
 use crate::env::{ConstKind, Env};
 use crate::memo::Memo;
@@ -76,7 +76,7 @@ impl Axioms {
     }
 
     /// Computes the sets of the constants that were added to the environment after the last call. If the environment became shorter, the sets of the removed slots are removed first.
-    pub fn update(&mut self, st: &Store, env: &Env) {
+    pub fn update<B: Base>(&mut self, st: &Store<B>, env: &Env) {
         let n = env.len();
         if self.of_slot.len() > n + 1 {
             self.of_slot.truncate(n + 1);
@@ -108,9 +108,9 @@ impl Axioms {
     }
 
     /// The set of the slot `s` from the constants of the old slots. A use of a new slot, at or after `first`, adds an edge, and the join step of `update` adds its set later.
-    fn direct(
+    fn direct<B: Base>(
         &mut self,
-        st: &Store,
+        st: &Store<B>,
         env: &Env,
         s: u32,
         first: u32,
@@ -164,9 +164,9 @@ impl Axioms {
     }
 
     /// The union of the sets of the constants in `e`. The walk visits each node of the expression once.
-    fn of_expr(
+    fn of_expr<B: Base>(
         &mut self,
-        st: &Store,
+        st: &Store<B>,
         env: &Env,
         e: ExprId,
         s: u32,

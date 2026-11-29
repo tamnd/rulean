@@ -3,7 +3,7 @@
 //! This module is a transcription of `is_def_eq_core` and its helpers in `type_checker.cpp` of the official kernel v4.35.0. The order of the steps is the same as the order in the official function, because the order changes which terms the checker unfolds.
 
 use alloc::vec::Vec;
-use rulean_store::{Expr, ExprId, LevelListId, Literal, NameId, Tier};
+use rulean_store::{Base, Expr, ExprId, LevelListId, Literal, NameId, Tier};
 
 use crate::conv::Engine;
 use crate::env::{ConstKind, compare_hints};
@@ -40,7 +40,7 @@ enum Status {
     Diff,
 }
 
-impl<S: Source> Checker<S> {
+impl<S: Source<B>, B: Base> Checker<S, B> {
     // The caches. The key is the pair in the order of the hashes, as in the official kernel.
 
     fn pair_seen(&self, success: bool, t: ExprId, s: ExprId) -> bool {

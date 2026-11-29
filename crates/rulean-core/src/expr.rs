@@ -6,7 +6,7 @@
 
 use alloc::vec::Vec;
 use rulean_store::ids::raw;
-use rulean_store::{Expr, ExprId, Flags, LevelId, NameId, SATURATED, Store};
+use rulean_store::{Base, Expr, ExprId, Flags, LevelId, NameId, SATURATED, Store};
 
 use crate::level;
 use crate::memo::Lossy;
@@ -15,7 +15,7 @@ use crate::memo::Lossy;
 pub const FAR_FVAR: u32 = 1 << 31;
 
 /// The far free variable with the number `k`. Its level is `FAR_FVAR + k`, and its type is `Sort 0`. The type is only a placeholder, because the checker does not read the type of a far free variable.
-pub fn far_fvar(st: &mut Store, k: u32) -> ExprId {
+pub fn far_fvar<B: Base>(st: &mut Store<B>, k: u32) -> ExprId {
     let z = st.level_zero();
     let t = st.mk_sort(z);
     st.mk_fvar(FAR_FVAR.saturating_add(k), t)
@@ -50,33 +50,33 @@ impl Scratch {
 }
 
 /// True if `e` has no loose bound variable with an index `k` or more. A saturated range can hide any index, so it never gives true.
-pub fn no_loose_from(st: &Store, e: ExprId, k: u64) -> bool {
+pub fn no_loose_from<B: Base>(st: &Store<B>, e: ExprId, k: u64) -> bool {
     let r = st.loose_range(e);
     r != SATURATED && k >= r as u64
 }
 
 /// True if `e` has a loose bound variable.
-pub fn has_loose_bvars(st: &Store, e: ExprId) -> bool {
+pub fn has_loose_bvars<B: Base>(st: &Store<B>, e: ExprId) -> bool {
     st.loose_range(e) != 0
 }
 
 /// True if `e` has a free variable.
-pub fn has_fvar(st: &Store, e: ExprId) -> bool {
+pub fn has_fvar<B: Base>(st: &Store<B>, e: ExprId) -> bool {
     st.flags(e).has(Flags::HAS_FVAR)
 }
 
 /// True if `e` has a `lam`, a `pi` or a `let`.
-pub fn has_binder(st: &Store, e: ExprId) -> bool {
+pub fn has_binder<B: Base>(st: &Store<B>, e: ExprId) -> bool {
     st.flags(e).has(Flags::HAS_BINDER)
 }
 
 /// True if `e` has a level parameter.
-pub fn has_level_param(st: &Store, e: ExprId) -> bool {
+pub fn has_level_param<B: Base>(st: &Store<B>, e: ExprId) -> bool {
     st.flags(e).has(Flags::HAS_LEVEL_PARAM)
 }
 
 /// The bound variable `i`, or the largest index if `i` is too large for `u32`.
-fn bvar_at(st: &mut Store, i: u64) -> ExprId {
+fn bvar_at<B: Base>(st: &mut Store<B>, i: u64) -> ExprId {
     let k = if i > u32::MAX as u64 {
         u32::MAX
     } else {
@@ -88,13 +88,18 @@ fn bvar_at(st: &mut Store, i: u64) -> ExprId {
 // Instantiation.
 
 /// Replaces the loose bound variable `i` with `subst[i]` for `i < n`, and lowers the other loose bound variables by `n` (`instantiate(e, n, s)`).
-pub fn instantiate(st: &mut Store, x: &mut Scratch, e: ExprId, subst: &[ExprId]) -> ExprId {
+pub fn instantiate<B: Base>(
+    st: &mut Store<B>,
+    x: &mut Scratch,
+    e: ExprId,
+    subst: &[ExprId],
+) -> ExprId {
     instantiate_from(st, x, e, 0, subst)
 }
 
 /// `instantiate(e, s, n, subst)` of the official kernel: replaces the loose bound variable `s + i` with `subst[i]`.
-pub fn instantiate_from(
-    st: &mut Store,
+pub fn instantiate_from<B: Base>(
+    st: &mut Store<B>,
     x: &mut Scratch,
     e: ExprId,
     s: u32,
@@ -108,12 +113,17 @@ pub fn instantiate_from(
 }
 
 /// `instantiate(e, v)`: replaces the loose bound variable 0 with `v`.
-pub fn instantiate1(st: &mut Store, x: &mut Scratch, e: ExprId, v: ExprId) -> ExprId {
+pub fn instantiate1<B: Base>(st: &mut Store<B>, x: &mut Scratch, e: ExprId, v: ExprId) -> ExprId {
     instantiate(st, x, e, &[v])
 }
 
 /// Replaces the loose bound variable `i` with `subst[n - i - 1]` for `i < n` (`instantiate_rev`). The last item of `subst` is the innermost binder.
-pub fn instantiate_rev(st: &mut Store, x: &mut Scratch, e: ExprId, subst: &[ExprId]) -> ExprId {
+pub fn instantiate_rev<B: Base>(
+    st: &mut Store<B>,
+    x: &mut Scratch,
+    e: ExprId,
+    subst: &[ExprId],
+) -> ExprId {
     if subst.len() == 0 || !has_loose_bvars(st, e) {
         return e;
     }
@@ -122,8 +132,8 @@ pub fn instantiate_rev(st: &mut Store, x: &mut Scratch, e: ExprId, subst: &[Expr
 }
 
 #[allow(clippy::too_many_arguments)]
-fn inst_rec(
-    st: &mut Store,
+fn inst_rec<B: Base>(
+    st: &mut Store<B>,
     x: &mut Scratch,
     e: ExprId,
     offset: u32,
@@ -163,8 +173,8 @@ fn inst_rec(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn inst_node(
-    st: &mut Store,
+fn inst_node<B: Base>(
+    st: &mut Store<B>,
     x: &mut Scratch,
     e: ExprId,
     offset: u32,
@@ -209,7 +219,13 @@ fn inst_node(
 // Lifting and lowering.
 
 /// Adds `d` to each loose bound variable with an index `s` or more (`lift_loose_bvars(e, s, d)`).
-pub fn lift_loose_bvars(st: &mut Store, x: &mut Scratch, e: ExprId, s: u32, d: u32) -> ExprId {
+pub fn lift_loose_bvars<B: Base>(
+    st: &mut Store<B>,
+    x: &mut Scratch,
+    e: ExprId,
+    s: u32,
+    d: u32,
+) -> ExprId {
     if d == 0 || no_loose_from(st, e, s as u64) {
         return e;
     }
@@ -218,7 +234,13 @@ pub fn lift_loose_bvars(st: &mut Store, x: &mut Scratch, e: ExprId, s: u32, d: u
 }
 
 /// Subtracts `d` from each loose bound variable with an index `s` or more (`lower_loose_bvars(e, s, d)`). The caller makes sure that `s >= d` and that no loose bound variable has an index in `s - d .. s`.
-pub fn lower_loose_bvars(st: &mut Store, x: &mut Scratch, e: ExprId, s: u32, d: u32) -> ExprId {
+pub fn lower_loose_bvars<B: Base>(
+    st: &mut Store<B>,
+    x: &mut Scratch,
+    e: ExprId,
+    s: u32,
+    d: u32,
+) -> ExprId {
     if d == 0 || no_loose_from(st, e, s as u64) {
         return e;
     }
@@ -226,8 +248,8 @@ pub fn lower_loose_bvars(st: &mut Store, x: &mut Scratch, e: ExprId, s: u32, d: 
     shift_rec(st, &mut x.lift, e, 0, s, d, false)
 }
 
-fn shift_rec(
-    st: &mut Store,
+fn shift_rec<B: Base>(
+    st: &mut Store<B>,
     m: &mut Lossy,
     e: ExprId,
     offset: u32,
@@ -263,8 +285,8 @@ fn shift_rec(
     }
 }
 
-fn shift_node(
-    st: &mut Store,
+fn shift_node<B: Base>(
+    st: &mut Store<B>,
     m: &mut Lossy,
     e: ExprId,
     offset: u32,
@@ -305,7 +327,12 @@ fn shift_node(
 // Abstraction.
 
 /// Replaces the free variable `fvars[i]` with the bound variable `n - i - 1`, under the binders of `e` (`abstract(e, n, subst)`). The last item of `fvars` becomes the bound variable 0.
-pub fn abstract_fvars(st: &mut Store, x: &mut Scratch, e: ExprId, fvars: &[ExprId]) -> ExprId {
+pub fn abstract_fvars<B: Base>(
+    st: &mut Store<B>,
+    x: &mut Scratch,
+    e: ExprId,
+    fvars: &[ExprId],
+) -> ExprId {
     if fvars.len() == 0 || !has_fvar(st, e) {
         return e;
     }
@@ -313,7 +340,13 @@ pub fn abstract_fvars(st: &mut Store, x: &mut Scratch, e: ExprId, fvars: &[ExprI
     abs_rec(st, x, e, 0, fvars)
 }
 
-fn abs_rec(st: &mut Store, x: &mut Scratch, e: ExprId, offset: u32, fvars: &[ExprId]) -> ExprId {
+fn abs_rec<B: Base>(
+    st: &mut Store<B>,
+    x: &mut Scratch,
+    e: ExprId,
+    offset: u32,
+    fvars: &[ExprId],
+) -> ExprId {
     if !has_fvar(st, e) {
         return e;
     }
@@ -342,7 +375,13 @@ fn abs_rec(st: &mut Store, x: &mut Scratch, e: ExprId, offset: u32, fvars: &[Exp
     }
 }
 
-fn abs_node(st: &mut Store, x: &mut Scratch, e: ExprId, offset: u32, fvars: &[ExprId]) -> ExprId {
+fn abs_node<B: Base>(
+    st: &mut Store<B>,
+    x: &mut Scratch,
+    e: ExprId,
+    offset: u32,
+    fvars: &[ExprId],
+) -> ExprId {
     match st.node(e) {
         Expr::App(f, a) => {
             let f2 = abs_rec(st, x, f, offset, fvars);
@@ -376,7 +415,7 @@ fn abs_node(st: &mut Store, x: &mut Scratch, e: ExprId, offset: u32, fvars: &[Ex
 // Occurrence of a bound variable.
 
 /// True if `e` has the loose bound variable `i` (`has_loose_bvar`).
-pub fn has_loose_bvar(st: &Store, x: &mut Scratch, e: ExprId, i: u32) -> bool {
+pub fn has_loose_bvar<B: Base>(st: &Store<B>, x: &mut Scratch, e: ExprId, i: u32) -> bool {
     if !has_loose_bvars(st, e) {
         return false;
     }
@@ -384,7 +423,7 @@ pub fn has_loose_bvar(st: &Store, x: &mut Scratch, e: ExprId, i: u32) -> bool {
     occ_rec(st, &mut x.occ, e, i as u64, 0)
 }
 
-fn occ_rec(st: &Store, m: &mut Lossy, e: ExprId, i: u64, offset: u32) -> bool {
+fn occ_rec<B: Base>(st: &Store<B>, m: &mut Lossy, e: ExprId, i: u64, offset: u32) -> bool {
     let k = i + offset as u64;
     if no_loose_from(st, e, k) {
         return false;
@@ -414,8 +453,8 @@ fn occ_rec(st: &Store, m: &mut Lossy, e: ExprId, i: u64, offset: u32) -> bool {
 // Level instantiation.
 
 /// Replaces the level parameters `ps[i]` with `ls[i]` in the sorts and constants of `e` (`instantiate_lparams`).
-pub fn instantiate_lparams(
-    st: &mut Store,
+pub fn instantiate_lparams<B: Base>(
+    st: &mut Store<B>,
     x: &mut Scratch,
     e: ExprId,
     ps: &[NameId],
@@ -428,7 +467,13 @@ pub fn instantiate_lparams(
     lps_rec(st, x, e, ps, ls)
 }
 
-fn lps_rec(st: &mut Store, x: &mut Scratch, e: ExprId, ps: &[NameId], ls: &[LevelId]) -> ExprId {
+fn lps_rec<B: Base>(
+    st: &mut Store<B>,
+    x: &mut Scratch,
+    e: ExprId,
+    ps: &[NameId],
+    ls: &[LevelId],
+) -> ExprId {
     if !has_level_param(st, e) {
         return e;
     }
@@ -442,7 +487,13 @@ fn lps_rec(st: &mut Store, x: &mut Scratch, e: ExprId, ps: &[NameId], ls: &[Leve
     }
 }
 
-fn lps_node(st: &mut Store, x: &mut Scratch, e: ExprId, ps: &[NameId], ls: &[LevelId]) -> ExprId {
+fn lps_node<B: Base>(
+    st: &mut Store<B>,
+    x: &mut Scratch,
+    e: ExprId,
+    ps: &[NameId],
+    ls: &[LevelId],
+) -> ExprId {
     match st.node(e) {
         Expr::Sort(l) => {
             let l2 = level::instantiate(st, l, ps, ls);
@@ -500,7 +551,7 @@ fn lps_node(st: &mut Store, x: &mut Scratch, e: ExprId, ps: &[NameId], ls: &[Lev
 // Application spines.
 
 /// The head of an application spine (`get_app_fn`).
-pub fn app_fn(st: &Store, e: ExprId) -> ExprId {
+pub fn app_fn<B: Base>(st: &Store<B>, e: ExprId) -> ExprId {
     let mut cur = e;
     let mut walking = true;
     while walking {
@@ -513,7 +564,7 @@ pub fn app_fn(st: &Store, e: ExprId) -> ExprId {
 }
 
 /// The number of arguments of an application spine.
-pub fn app_num_args(st: &Store, e: ExprId) -> usize {
+pub fn app_num_args<B: Base>(st: &Store<B>, e: ExprId) -> usize {
     let mut cur = e;
     let mut n = 0;
     let mut walking = true;
@@ -530,7 +581,7 @@ pub fn app_num_args(st: &Store, e: ExprId) -> usize {
 }
 
 /// The argument `i` of an application spine, counted from the first, or None if the spine has `i` or fewer arguments. It makes no vector.
-pub fn app_arg(st: &Store, e: ExprId, i: usize) -> Option<ExprId> {
+pub fn app_arg<B: Base>(st: &Store<B>, e: ExprId, i: usize) -> Option<ExprId> {
     let n = app_num_args(st, e);
     if i >= n {
         return None;
@@ -551,7 +602,7 @@ pub fn app_arg(st: &Store, e: ExprId, i: usize) -> Option<ExprId> {
 }
 
 /// Writes the arguments of an application spine to `out`, from the last to the first, and gives the head (`get_app_rev_args`). `out` is cleared first.
-pub fn app_rev_args(st: &Store, e: ExprId, out: &mut Vec<ExprId>) -> ExprId {
+pub fn app_rev_args<B: Base>(st: &Store<B>, e: ExprId, out: &mut Vec<ExprId>) -> ExprId {
     out.truncate(0);
     let mut cur = e;
     let mut walking = true;
@@ -568,7 +619,7 @@ pub fn app_rev_args(st: &Store, e: ExprId, out: &mut Vec<ExprId>) -> ExprId {
 }
 
 /// Writes the arguments of an application spine to `out`, from the first to the last, and gives the head (`get_app_args`). `out` is cleared first.
-pub fn app_args(st: &Store, e: ExprId, out: &mut Vec<ExprId>) -> ExprId {
+pub fn app_args<B: Base>(st: &Store<B>, e: ExprId, out: &mut Vec<ExprId>) -> ExprId {
     let head = app_rev_args(st, e, out);
     reverse(out);
     head
@@ -589,7 +640,7 @@ pub fn reverse(v: &mut [ExprId]) {
 }
 
 /// `app_rev_args` that keeps the entries of `out` and pushes the arguments after them, last argument first. The head is the result.
-pub fn app_rev_args_push(st: &Store, e: ExprId, out: &mut Vec<ExprId>) -> ExprId {
+pub fn app_rev_args_push<B: Base>(st: &Store<B>, e: ExprId, out: &mut Vec<ExprId>) -> ExprId {
     let mut cur = e;
     let mut walking = true;
     while walking {
@@ -605,7 +656,7 @@ pub fn app_rev_args_push(st: &Store, e: ExprId, out: &mut Vec<ExprId>) -> ExprId
 }
 
 /// The application of `f` to the arguments in reverse order: `f rev[n-1] ... rev[0]` (`mk_rev_app`).
-pub fn mk_rev_app(st: &mut Store, f: ExprId, rev: &[ExprId]) -> ExprId {
+pub fn mk_rev_app<B: Base>(st: &mut Store<B>, f: ExprId, rev: &[ExprId]) -> ExprId {
     let mut r = f;
     let mut i = rev.len();
     while i > 0 {
@@ -618,7 +669,7 @@ pub fn mk_rev_app(st: &mut Store, f: ExprId, rev: &[ExprId]) -> ExprId {
 // Beta reduction.
 
 /// True if `e` is an application with a lambda head (`is_head_beta`).
-pub fn is_head_beta(st: &Store, e: ExprId) -> bool {
+pub fn is_head_beta<B: Base>(st: &Store<B>, e: ExprId) -> bool {
     match st.node(e) {
         Expr::App(_, _) => matches!(st.node(app_fn(st, e)), Expr::Lam(_)),
         _ => false,
@@ -626,7 +677,12 @@ pub fn is_head_beta(st: &Store, e: ExprId) -> bool {
 }
 
 /// Applies `f` to the arguments `rev` in reverse order and beta-reduces the lambdas at the head (`apply_beta` without zeta).
-pub fn apply_beta(st: &mut Store, x: &mut Scratch, f: ExprId, rev: &[ExprId]) -> ExprId {
+pub fn apply_beta<B: Base>(
+    st: &mut Store<B>,
+    x: &mut Scratch,
+    f: ExprId,
+    rev: &[ExprId],
+) -> ExprId {
     let num = rev.len();
     if num == 0 {
         return f;
@@ -654,7 +710,7 @@ pub fn apply_beta(st: &mut Store, x: &mut Scratch, f: ExprId, rev: &[ExprId]) ->
 }
 
 /// Beta-reduces at the head until the head is not a lambda (`head_beta_reduce`).
-pub fn head_beta(st: &mut Store, x: &mut Scratch, e: ExprId) -> ExprId {
+pub fn head_beta<B: Base>(st: &mut Store<B>, x: &mut Scratch, e: ExprId) -> ExprId {
     let mut cur = e;
     let mut rev: Vec<ExprId> = Vec::new();
     while is_head_beta(st, cur) {
@@ -665,7 +721,7 @@ pub fn head_beta(st: &mut Store, x: &mut Scratch, e: ExprId) -> ExprId {
 }
 
 /// Beta-reduces at the head only when the result is cheap: the body after the lambdas is closed or is a bound variable (`cheap_beta_reduce`).
-pub fn cheap_beta_reduce(st: &mut Store, e: ExprId) -> ExprId {
+pub fn cheap_beta_reduce<B: Base>(st: &mut Store<B>, e: ExprId) -> ExprId {
     if !matches!(st.node(e), Expr::App(_, _)) {
         return e;
     }
@@ -702,7 +758,7 @@ pub fn cheap_beta_reduce(st: &mut Store, e: ExprId) -> ExprId {
 // Alpha-equality.
 
 /// True if the terms are equal up to binder names and binder info (`is_equal`, the `==` of the official kernel). The store hash does not mix binder names or binder info, so unequal hashes mean unequal terms.
-pub fn expr_equal(st: &Store, x: &mut Scratch, a: ExprId, b: ExprId) -> bool {
+pub fn expr_equal<B: Base>(st: &Store<B>, x: &mut Scratch, a: ExprId, b: ExprId) -> bool {
     if a == b {
         return true;
     }
@@ -714,7 +770,7 @@ pub fn expr_equal(st: &Store, x: &mut Scratch, a: ExprId, b: ExprId) -> bool {
     eq_rec(st, &mut x.eq, a, b)
 }
 
-fn eq_rec(st: &Store, m: &mut Lossy, a: ExprId, b: ExprId) -> bool {
+fn eq_rec<B: Base>(st: &Store<B>, m: &mut Lossy, a: ExprId, b: ExprId) -> bool {
     if a == b {
         return true;
     }

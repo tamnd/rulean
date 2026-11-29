@@ -12,7 +12,7 @@
 
 use alloc::vec::Vec;
 use rulean_store::ids::{low, raw};
-use rulean_store::{BinderInfo, Expr, ExprId, NameId, Raw};
+use rulean_store::{Base, BinderInfo, Expr, ExprId, NameId, Raw};
 
 use crate::conv::{Engine, in_confirm_set};
 use crate::level;
@@ -161,7 +161,7 @@ impl FInfer {
     }
 }
 
-impl<S: Source> Checker<S> {
+impl<S: Source<B>, B: Base> Checker<S, B> {
     /// The value check of a definition, a theorem or an opaque constant with engine F. True if engine F accepts `value` with the type `ty`. False if engine F did not decide, and then the caller checks the declaration with engine R. False is never a reject.
     pub(crate) fn f_check_value(&mut self, value: ExprId, ty: ExprId) -> bool {
         let mark = self.scope.len();

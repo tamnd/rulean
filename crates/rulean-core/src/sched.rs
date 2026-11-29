@@ -6,10 +6,11 @@
 //!
 //! **Determinism.** The job list does not depend on the thread count, and the merge takes the results in job order (spec 08.3.4 and contract K1). Each worker keeps its session from one job to the next, because a new session for each job made the check stage about two times slower on the Init export. A session entry is a true judgment, and the stamp rule lets a check use only the entries that were made at or below its cut. So the verdict, the first rejected declaration and the counts of declarations do not depend on the thread count or on the order in which the workers take the jobs. The counts of the session and of engine F depend on this order. A check that stops at a resource limit, such as the depth bound, can also depend on it, as it can depend on `--session`.
 
+use crate::source::NoSource;
 use alloc::vec::Vec;
 use rulean_format::Decl;
 use rulean_store::ids::KIND_COUNT;
-use rulean_store::{Expr, ExprId, ProbeStats, Store, Tier};
+use rulean_store::{Base, Expr, ExprId, ProbeStats, Store, Tier};
 
 use crate::conv::FStats;
 use crate::env::{ConstInfo, ConstKind, Env};
@@ -122,7 +123,7 @@ struct Marks {
 }
 
 impl Marks {
-    fn new(st: &Store) -> Marks {
+    fn new<B: Base>(st: &Store<B>) -> Marks {
         let mut off = Vec::with_capacity(KIND_COUNT);
         let mut n = 0;
         let mut k = 0;
@@ -160,7 +161,7 @@ impl Marks {
     }
 
     /// The number of nodes of `e` that have no mark `stamp` yet. The call marks them.
-    fn size(&mut self, st: &Store, e: ExprId, stamp: u32) -> u64 {
+    fn size<B: Base>(&mut self, st: &Store<B>, e: ExprId, stamp: u32) -> u64 {
         let mut n = 0;
         self.stack.truncate(0);
         if self.visit(e, stamp) {
@@ -241,7 +242,7 @@ fn group(plan: &mut Plan) {
     plan.starts.push(plan.steps.len() as u32);
 }
 
-impl Checker {
+impl<B: Base> Checker<NoSource, B> {
     /// The add stage for one declaration (spec 08.3.1).
     pub fn stage_decl(&mut self, d: &Decl) -> Staged {
         match d {
@@ -340,8 +341,8 @@ impl Checker {
     }
 
     /// A checker for a worker of the check stage. `st` and `env` are copies of the store and the environment of `main` after the add stage.
-    pub fn worker(st: Store, env: Env, main: &Checker) -> Checker {
-        let mut c = Checker::new(st);
+    pub fn worker(st: Store<B>, env: Env, main: &Checker) -> Checker<NoSource, B> {
+        let mut c = Checker::with_source(st, NoSource);
         c.env = env;
         c.env.lock();
         c.flags = main.flags;

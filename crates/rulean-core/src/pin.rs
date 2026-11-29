@@ -7,7 +7,9 @@
 use alloc::vec::Vec;
 use rulean_format::Safety;
 use rulean_store::ids::raw;
-use rulean_store::{Expr, ExprId, Level, LevelId, LevelListId, Literal, Name, NameId, Raw, Store};
+use rulean_store::{
+    Base, Expr, ExprId, Level, LevelId, LevelListId, Literal, Name, NameId, Raw, Store,
+};
 
 use crate::env::ConstKind;
 use crate::memo::Memo;
@@ -26,7 +28,7 @@ pub const PIN_EAGER: u32 = 1 << 16;
 pub const TARGET_COUNT: usize = 21;
 
 /// The handles of the target names, in the order of `TARGET_REF`. A name is a list of parts, separated by a dot. The names are literals in the calls and not a global array, because Aeneas does not translate a global array of byte strings.
-pub(crate) fn target_names(st: &mut Store) -> Vec<NameId> {
+pub(crate) fn target_names<B: Base>(st: &mut Store<B>) -> Vec<NameId> {
     let mut v = Vec::with_capacity(TARGET_COUNT);
     let n = dotted_name(st, b"Nat");
     v.push(n);
@@ -157,7 +159,7 @@ impl Digest {
     }
 
     /// The digest of a name.
-    pub fn name(&mut self, st: &Store, n: NameId) -> [u8; 32] {
+    pub fn name<B: Base>(&mut self, st: &Store<B>, n: NameId) -> [u8; 32] {
         if let Some(i) = self.memo.get(raw(n.0), raw(K_NAME)) {
             return self.out[i as usize];
         }
@@ -182,7 +184,7 @@ impl Digest {
     }
 
     /// The digest of a level.
-    pub fn level(&mut self, st: &Store, l: LevelId) -> [u8; 32] {
+    pub fn level<B: Base>(&mut self, st: &Store<B>, l: LevelId) -> [u8; 32] {
         if let Some(i) = self.memo.get(raw(l.0), raw(K_LEVEL)) {
             return self.out[i as usize];
         }
@@ -218,7 +220,7 @@ impl Digest {
         self.remember(raw(l.0), K_LEVEL, h)
     }
 
-    fn levels(&mut self, st: &Store, m: &mut Vec<u8>, ls: LevelListId) {
+    fn levels<B: Base>(&mut self, st: &Store<B>, m: &mut Vec<u8>, ls: LevelListId) {
         let items = st.level_list_vec(ls);
         push_u64(m, items.len() as u64);
         let mut i = 0;
@@ -229,13 +231,13 @@ impl Digest {
         }
     }
 
-    fn child(&mut self, st: &Store, m: &mut Vec<u8>, e: ExprId) {
+    fn child<B: Base>(&mut self, st: &Store<B>, m: &mut Vec<u8>, e: ExprId) {
         let x = self.expr(st, e);
         push_bytes(m, &x);
     }
 
     /// The digest of an expression. A free variable has no digest of its own, because a declaration has none.
-    pub fn expr(&mut self, st: &Store, e: ExprId) -> [u8; 32] {
+    pub fn expr<B: Base>(&mut self, st: &Store<B>, e: ExprId) -> [u8; 32] {
         if let Some(i) = self.memo.get(e.0, raw(K_EXPR)) {
             return self.out[i as usize];
         }
@@ -316,7 +318,7 @@ impl Digest {
         self.remember(e.0, K_EXPR, h)
     }
 
-    fn lparams(&mut self, st: &Store, m: &mut Vec<u8>, ls: &[NameId]) {
+    fn lparams<B: Base>(&mut self, st: &Store<B>, m: &mut Vec<u8>, ls: &[NameId]) {
         push_u64(m, ls.len() as u64);
         let mut i = 0;
         while i < ls.len() {
@@ -327,7 +329,7 @@ impl Digest {
     }
 }
 
-impl<S: Source> Checker<S> {
+impl<S: Source<B>, B: Base> Checker<S, B> {
     /// The digest of the constant at slot `s` of the environment, or `None` if the constant cannot be a pinned primitive: an unsafe or partial constant, or a constant that is not a definition, an axiom or an inductive type.
     fn pin_digest(&self, d: &mut Digest, s: u32) -> Option<[u8; 32]> {
         let c = self.env.at(s);

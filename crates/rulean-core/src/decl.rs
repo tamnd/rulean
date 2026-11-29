@@ -4,7 +4,7 @@
 
 use alloc::vec::Vec;
 use rulean_format::{Axiom, Decl, Defn, Opaque, Quot, QuotKind, Safety, Thm};
-use rulean_store::{BinderInfo, ExprId, LevelId, NameId, Tier};
+use rulean_store::{Base, BinderInfo, ExprId, LevelId, NameId, Tier};
 
 use crate::env::{ConstInfo, ConstKind};
 use crate::expr;
@@ -55,7 +55,7 @@ fn index_of(ns: &[NameId], n: NameId) -> usize {
     i
 }
 
-impl<S: Source> Checker<S> {
+impl<S: Source<B>, B: Base> Checker<S, B> {
     /// Records a fault at `at` and gives it back.
     pub(crate) fn reject(&mut self, kind: ErrorKind, at: ExprId) -> Option<Fault> {
         self.fail(kind, at);

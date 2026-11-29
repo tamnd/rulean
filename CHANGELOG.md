@@ -4,6 +4,30 @@ All changes that a user can see are in this file. The format follows Keep a Chan
 
 ## [Unreleased]
 
+## [0.8.14] - 2026-11-29
+
+### Added
+
+- `rulean pack --keep NAME` writes only the declarations that the named declarations need. More than one `--keep` is allowed. The corpus workflow has the step `slice`, which writes such a file from the Mathlib export (#285).
+- The report gives `f_over` and `r_over` in `engine` (#287).
+
+### Changed
+
+- The engine R steps of an engine F query, such as proof irrelevance, have a limit of 2^20 heartbeats and 2^22 new terms. At the limit, engine R decides the query. On `CategoryTheory.Sheaf.H` of Mathlib, engine F used 10.7 M delta steps of engine R in one query and the check stopped with `MemoryLimit`. With the limit, the closure of this declaration checks in 49.7 s of user time, against 87.3 s with engine R only (#287).
+- A try that does not decide a query does not count its heartbeats, so the heartbeats of a query are the heartbeats of the engine R query that decides it (spec 09.6.4) (#287).
+- The workers of `rulean check --threads` share the frozen store of the main checker, and they do not copy the environment (#282, #286).
+- The in-process kernel looks up a constant at its first use, and `add_decl` has one pass with the limit of the call (#280).
+- The input digest is computed on a second thread while the main thread parses the export (#283).
+
+### Fixed
+
+- The `wide` build of `pack --keep` (#287).
+- The extraction of the core crates: the trait `Base` no longer gives a `Store` (#288).
+
+### Documentation
+
+- The spec has the new sections perf/13, perf/14 and perf/15 (#282, #284, #287).
+
 ## [0.8.13] - 2026-11-29
 
 ### Changed
@@ -549,7 +573,8 @@ All changes that a user can see are in this file. The format follows Keep a Chan
 - `cargo xtask subset` checks that the core crates stay in the Aeneas subset of spec 10.6. `cargo xtask all` runs it.
 - The core crates declare `#![forbid(unsafe_code)]`.
 
-[Unreleased]: https://github.com/tamnd/rulean/compare/v0.8.13...HEAD
+[Unreleased]: https://github.com/tamnd/rulean/compare/v0.8.14...HEAD
+[0.8.14]: https://github.com/tamnd/rulean/compare/v0.8.13...v0.8.14
 [0.8.13]: https://github.com/tamnd/rulean/compare/v0.8.12...v0.8.13
 [0.8.12]: https://github.com/tamnd/rulean/compare/v0.8.11...v0.8.12
 [0.8.11]: https://github.com/tamnd/rulean/compare/v0.8.10...v0.8.11

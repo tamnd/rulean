@@ -22,7 +22,7 @@ pub struct LevelListId(pub u32);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct NatId(pub u32);
 
-/// The kind of an expression node. The value is the 4-bit kind field of an `ExprId`.
+/// The kind of an expression node. The value is the code of the kind in an `ExprId`, and the number of its arrays in the store.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
     BVar = 0,
@@ -74,30 +74,41 @@ pub const fn low(x: Raw) -> u32 {
     x as u32
 }
 
-/// The number of bits of the index field of an `ExprId`.
+/// The number of bits of the index field of an `ExprId` below the 4-bit code field.
 pub const INDEX_BITS: u32 = Raw::BITS - 5;
 
-/// The largest number of nodes of one kind in one tier: 2^27, or 2^59 with the `wide` feature.
+/// The number of nodes in one block of a kind: 2^27, or 2^59 with the `wide` feature. Each kind has one block in a tier, and `App` has 7 blocks (`max_index`).
 pub const MAX_INDEX: Raw = 1 << INDEX_BITS;
 
-/// A handle to an expression.
+/// The first code of the extra blocks of `App`. The codes 0 to 9 are the numbers of the kinds, and the codes 10 to 15 are the blocks 1 to 6 of `App`.
+pub const APP_CODE: u32 = 10;
+
+/// A handle to an expression (spec 04.2.1 and perf/17).
 ///
 /// ```text
 /// bit 31      : tier (0 = frozen, 1 = scratch)
-/// bits 27..30 : kind
-/// bits 0..26  : index into the array of that kind in that tier
+/// bits 27..30 : code (0..9: the kind, 10..15: a block of App)
+/// bits 0..26  : index into the block
 /// ```
+///
+/// The code of a node is the number of its kind, and its index is the index into the array of the kind. An `App` node with an index of `MAX_INDEX` or more has the code `APP_CODE - 1 + index / MAX_INDEX` and the index `index % MAX_INDEX`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ExprId(pub Raw);
 
 impl ExprId {
-    /// The handle of node `index` of `kind` in `tier`. The caller makes sure that `index < MAX_INDEX`.
+    /// The handle of node `index` of `kind` in `tier`. The caller makes sure that `index < max_index(kind)`.
     pub fn new(tier: Tier, kind: Kind, index: Raw) -> ExprId {
         let t: Raw = match tier {
             Tier::Frozen => 0,
             Tier::Scratch => 1,
         };
-        ExprId((t << (Raw::BITS - 1)) | ((kind as Raw) << INDEX_BITS) | index)
+        let block = index >> INDEX_BITS;
+        let code = if block == 0 {
+            kind as Raw
+        } else {
+            raw(APP_CODE - 1) + block
+        };
+        ExprId((t << (Raw::BITS - 1)) | (code << INDEX_BITS) | (index & (MAX_INDEX - 1)))
     }
 
     /// The kind of the node. It needs no memory load.
@@ -116,11 +127,25 @@ impl ExprId {
 
     /// The index of the node in the array of its kind.
     pub fn index(self) -> usize {
-        (self.0 & (MAX_INDEX - 1)) as usize
+        let c = low((self.0 >> INDEX_BITS) & 0xf);
+        let i = (self.0 & (MAX_INDEX - 1)) as usize;
+        if c >= APP_CODE {
+            i + (((c - APP_CODE + 1) as usize) << INDEX_BITS)
+        } else {
+            i
+        }
     }
 }
 
-/// The kind for the 4-bit kind field. A value above 9 is not made by `ExprId::new`, and it reads as `FVar`.
+/// The largest number of nodes of the kind `k` in one tier: 7 times 2^27 for `App` and 2^27 for the other kinds (with the `wide` feature, 7 times 2^59 and 2^59).
+pub fn max_index(k: Kind) -> usize {
+    match k {
+        Kind::App => (MAX_INDEX as usize) * (16 - APP_CODE as usize + 1),
+        _ => MAX_INDEX as usize,
+    }
+}
+
+/// The kind for the 4-bit code field. The codes 10 to 15 are blocks of `App`.
 fn kind_of_bits(k: u32) -> Kind {
     match k {
         0 => Kind::BVar,
@@ -132,7 +157,8 @@ fn kind_of_bits(k: u32) -> Kind {
         6 => Kind::Let,
         7 => Kind::Lit,
         8 => Kind::Proj,
-        _ => Kind::FVar,
+        9 => Kind::FVar,
+        _ => Kind::App,
     }
 }
 
@@ -160,6 +186,36 @@ mod tests {
             (f.kind(), f.tier(), f.index()),
             (Kind::FVar, Tier::Frozen, 0)
         );
+    }
+
+    #[test]
+    fn app_uses_the_extra_codes() {
+        let kinds = [
+            Kind::BVar,
+            Kind::Sort,
+            Kind::Const,
+            Kind::App,
+            Kind::Lam,
+            Kind::Pi,
+            Kind::Let,
+            Kind::Lit,
+            Kind::Proj,
+            Kind::FVar,
+        ];
+        for k in kinds {
+            let top = (max_index(k) - 1) as Raw;
+            for t in [Tier::Frozen, Tier::Scratch] {
+                for i in [0, 1, MAX_INDEX - 1, top / 2, top] {
+                    let e = ExprId::new(t, k, i);
+                    assert_eq!((e.kind(), e.tier(), e.index()), (k, t, i as usize));
+                }
+            }
+        }
+        assert_eq!(max_index(Kind::App), 7 * MAX_INDEX as usize);
+        assert_eq!(max_index(Kind::Pi), MAX_INDEX as usize);
+        // The first node of the second block of `App` has the first extra code.
+        let e = ExprId::new(Tier::Frozen, Kind::App, MAX_INDEX);
+        assert_eq!(low(e.0 >> INDEX_BITS), APP_CODE);
     }
 
     #[test]

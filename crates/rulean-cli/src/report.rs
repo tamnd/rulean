@@ -71,6 +71,8 @@ pub struct MemoryReport {
     pub others: usize,
     /// The bytes of the growth that made the store full (see `Store::full_need`).
     pub full_need: usize,
+    /// The number of frozen nodes of each kind, in the order of `Kind` (spec perf/17).
+    pub frozen_nodes: [usize; rulean_store::KIND_COUNT],
 }
 
 /// The number of declarations in `slowest`.
@@ -186,7 +188,7 @@ pub fn json(r: &Report) -> String {
     ));
     let m = &r.memory;
     s.push_str(&format!(
-        "  \"memory\": {{ \"budget\": {}, \"checker\": {}, \"exprs\": {}, \"names\": {}, \"strings\": {}, \"levels\": {}, \"nats\": {}, \"tables\": {}, \"scratch\": {}, \"others\": {}, \"full_need\": {} }},\n",
+        "  \"memory\": {{ \"budget\": {}, \"checker\": {}, \"exprs\": {}, \"names\": {}, \"strings\": {}, \"levels\": {}, \"nats\": {}, \"tables\": {}, \"scratch\": {}, \"others\": {}, \"full_need\": {}, \"frozen_nodes\": [{}] }},\n",
         if m.budget == usize::MAX { "null".to_owned() } else { m.budget.to_string() },
         m.checker,
         m.exprs,
@@ -197,7 +199,12 @@ pub fn json(r: &Report) -> String {
         m.tables,
         m.scratch,
         m.others,
-        m.full_need
+        m.full_need,
+        m.frozen_nodes
+            .iter()
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
     ));
     s.push_str("  \"slowest\": [");
     for (i, (n, us)) in r.slowest.iter().enumerate() {

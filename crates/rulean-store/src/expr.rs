@@ -9,8 +9,8 @@ use rulean_nat::Nat;
 
 use crate::hash;
 use crate::ids::{
-    BinderInfo, ExprId, KIND_COUNT, Kind, LevelId, LevelListId, MAX_INDEX, NameId, NatId, Raw,
-    StrId, Tier, low, raw,
+    APP_CODE, BinderInfo, ExprId, INDEX_BITS, KIND_COUNT, Kind, LevelId, LevelListId, MAX_INDEX,
+    NameId, NatId, Raw, StrId, Tier, low, max_index, raw,
 };
 use crate::table::{Probe, Table};
 use crate::{Base, Side, Store};
@@ -192,6 +192,41 @@ impl Nodes {
             Kind::Lit => Expr::Lit(self.lit[i]),
             Kind::Proj => Expr::Proj(self.proj[i]),
             Kind::FVar => Expr::FVar(self.fvar[i].0, self.fvar[i].1),
+        }
+    }
+
+    /// The node of the handle `x` (spec perf/17.3). The `match` is on the code field, so the arms of the kinds use the index field with no change.
+    #[inline(always)]
+    fn get_id(&self, x: Raw) -> Expr {
+        let i = (x & (MAX_INDEX - 1)) as usize;
+        let c = low((x >> INDEX_BITS) & 0xf);
+        match c {
+            0 => Expr::BVar(self.bvar[i]),
+            1 => Expr::Sort(self.sort[i]),
+            2 => Expr::Const(self.cnst[i].0, self.cnst[i].1),
+            3 => Expr::App(self.app[i].0, self.app[i].1),
+            4 => Expr::Lam(self.lam[i]),
+            5 => Expr::Pi(self.pi[i]),
+            6 => Expr::Let(self.let_[i]),
+            7 => Expr::Lit(self.lit[i]),
+            8 => Expr::Proj(self.proj[i]),
+            9 => Expr::FVar(self.fvar[i].0, self.fvar[i].1),
+            _ => {
+                let j = i + (((c - APP_CODE + 1) as usize) << INDEX_BITS);
+                Expr::App(self.app[j].0, self.app[j].1)
+            }
+        }
+    }
+
+    /// The side record of the handle `x`, with a `match` on the code field as in `get_id`.
+    #[inline(always)]
+    fn side_id(&self, x: Raw) -> Side {
+        let i = (x & (MAX_INDEX - 1)) as usize;
+        let c = low((x >> INDEX_BITS) & 0xf);
+        if c >= APP_CODE {
+            self.sides[Kind::App as usize][i + (((c - APP_CODE + 1) as usize) << INDEX_BITS)]
+        } else {
+            self.sides[c as usize][i]
         }
     }
 
@@ -523,7 +558,7 @@ fn push_node(
     off: usize,
 ) -> Option<ExprId> {
     let kind = node.kind();
-    if off + nodes.count(kind) >= MAX_INDEX as usize {
+    if off + nodes.count(kind) >= max_index(kind) {
         None
     } else {
         let id = ExprId::new(tier, kind, (off + nodes.count(kind)) as Raw);
@@ -575,10 +610,10 @@ impl<B: Base> Store<B> {
                         self.exprs.get(k, i - n)
                     }
                 } else {
-                    self.exprs.get(e.kind(), e.index())
+                    self.exprs.get_id(e.0)
                 }
             }
-            Tier::Scratch => self.scratch.get(e.kind(), e.index()),
+            Tier::Scratch => self.scratch.get_id(e.0),
         }
     }
 
@@ -596,10 +631,10 @@ impl<B: Base> Store<B> {
                         self.exprs.sides[k][i - n]
                     }
                 } else {
-                    self.exprs.sides[e.kind() as usize][e.index()]
+                    self.exprs.side_id(e.0)
                 }
             }
-            Tier::Scratch => self.scratch.sides[e.kind() as usize][e.index()],
+            Tier::Scratch => self.scratch.side_id(e.0),
         }
     }
 

@@ -14,7 +14,7 @@
 | R8 | A soundness bug in an island or in rustc | low | wrong accept | diversity with con-agua and `lake check --paranoid`; island proofs; fuzzing |
 | R9 | The `.olean` format changes in a way the reader cannot follow | medium | olean mode declined | NDJSON stays the reference input; the reader is versioned and declines unknown versions |
 | R10 | Heartbeat behaviour in in-process mode differs from the official kernel in a way users notice | medium | M6 adoption | the calibration rule of 09.6.4 (never time out where official does not); report D2 cases |
-| R11 | The Anthropic FLT corpus or the RH corpus needs more than 2^27 nodes of one kind | high | wide build needed | `--features wide` (04.2.1), tested in the weekly scale job |
+| R11 | The Anthropic FLT corpus or the RH corpus needs more nodes of one kind than the blocks of 04.2.1 give (7 times 2^27 `app` nodes, 2^27 nodes of another kind). The full Mathlib export has 2^27 `app` nodes (perf/17). | high | wide build needed | `--features wide` (04.2.1), tested in the weekly scale job |
 | R12 | Upstream does not accept a kernel selection hook | medium | P2.d only through a custom Lean build | the custom build works without upstream change (09.6.2) |
 
 ## 15.2 The official kernel gets faster

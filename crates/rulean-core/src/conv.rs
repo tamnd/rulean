@@ -12,6 +12,7 @@ use crate::env::{ConstKind, compare_hints};
 use crate::expr;
 use crate::level;
 use crate::pin::PIN_NAT;
+use crate::source::Source;
 use crate::tc::{Checker, ErrorKind, LBool, to_lbool};
 use crate::trace::Rule;
 use crate::value::{Closure, EnvId, Head, SpineId, Value, ValueId, small, small_get};
@@ -89,7 +90,7 @@ pub(crate) fn in_confirm_set(bits: u32) -> bool {
     bits & F_DELTA != 0 && bits & F_TYPED != 0
 }
 
-impl Checker {
+impl<S: Source> Checker<S> {
     /// Counts the rules of a query in the confirm set.
     pub(crate) fn note_confirm(&mut self, confirm: bool) {
         if confirm && in_confirm_set(self.f_bits) {
@@ -336,7 +337,7 @@ impl Checker {
         if let Some(x) = self.c_never_proof.get(raw(c.0), 0) {
             return x == 1;
         }
-        let slot = self.env.find(c);
+        let slot = self.find_const(c);
         let r = if slot == 0 {
             false
         } else {
@@ -361,7 +362,7 @@ impl Checker {
         if let Some(x) = self.c_never_proof.get(raw(c.0), key) {
             return x == 1;
         }
-        let slot = self.env.find(c);
+        let slot = self.find_const(c);
         let r = if slot == 0 {
             false
         } else {
@@ -432,7 +433,7 @@ impl Checker {
     fn strip_identity_def(&mut self, t: ExprId) -> ExprId {
         if let Expr::App(f, x) = self.st.node(t) {
             if let Expr::Const(c, _) = self.st.node(f) {
-                let slot = self.env.find(c);
+                let slot = self.find_const(c);
                 if slot != 0 {
                     if let Some(v) = self.env.at(slot).value() {
                         if let Expr::Lam(b) = self.st.node(v) {
@@ -465,7 +466,7 @@ impl Checker {
         let h = expr::app_fn(&self.st, t);
         match self.st.node(h) {
             Expr::Const(i, _) => {
-                let slot = self.env.find(i);
+                let slot = self.find_const(i);
                 if slot == 0 || !self.env.at(slot).is_induct() {
                     return false;
                 }
@@ -600,7 +601,7 @@ impl Checker {
     fn glued_head(&mut self, v: ValueId) -> Option<(NameId, LevelListId, SpineId, Hints)> {
         match self.vget(v) {
             Value::Glued(c, us, sp, _) => {
-                let slot = self.env.find(c);
+                let slot = self.find_const(c);
                 let h = if slot == 0 {
                     Hints::Opaque
                 } else {
@@ -1176,7 +1177,7 @@ impl Checker {
 
     /// True if `n` is an inductive type with one constructor, no indices and no recursion. A name that is not in the environment gives false, so the rule does not apply.
     fn plain_structure(&mut self, n: NameId) -> bool {
-        let s = self.env.find(n);
+        let s = self.find_const(n);
         if s == 0 {
             return false;
         }

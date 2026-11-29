@@ -7,6 +7,7 @@ use rulean_store::ids::{low, raw};
 use rulean_store::{Expr, ExprId, NameId};
 
 use crate::expr;
+use crate::source::Source;
 use crate::tc::Checker;
 
 /// The largest number of events in a trace. After that, the trace counts the events but does not keep them.
@@ -137,7 +138,7 @@ impl Trace {
     }
 }
 
-impl Checker {
+impl<S: Source> Checker<S> {
     /// Writes an event if the trace is on, and counts an unfold if the kernel diagnostics are on.
     pub(crate) fn note(&mut self, rule: Rule, name: NameId) {
         if self.diag_on

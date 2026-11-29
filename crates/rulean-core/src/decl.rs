@@ -8,6 +8,7 @@ use rulean_store::{BinderInfo, ExprId, LevelId, NameId, Tier};
 
 use crate::env::{ConstInfo, ConstKind};
 use crate::expr;
+use crate::source::Source;
 use crate::tc::{Checker, ErrorKind, Fault};
 
 /// The binder name `α` in UTF-8.
@@ -54,7 +55,7 @@ fn index_of(ns: &[NameId], n: NameId) -> usize {
     i
 }
 
-impl Checker {
+impl<S: Source> Checker<S> {
     /// Records a fault at `at` and gives it back.
     pub(crate) fn reject(&mut self, kind: ErrorKind, at: ExprId) -> Option<Fault> {
         self.fail(kind, at);
@@ -63,7 +64,7 @@ impl Checker {
 
     /// `check_name`: the name is not declared.
     pub(crate) fn check_name(&mut self, n: NameId, at: ExprId) {
-        if self.env.contains(n) {
+        if self.find_const(n) != 0 {
             self.fail(ErrorKind::AlreadyDeclared, at);
         }
     }
@@ -192,7 +193,7 @@ impl Checker {
                 d.lparams.clone(),
                 d.ty,
                 d.safety,
-                Checker::defn_kind(d),
+                Self::defn_kind(d),
             );
             self.begin(d.lparams.clone(), Safety::Unsafe);
             self.check_value(d.value, d.ty);
@@ -215,7 +216,7 @@ impl Checker {
             d.lparams.clone(),
             d.ty,
             d.safety,
-            Checker::defn_kind(d),
+            Self::defn_kind(d),
         );
         None
     }
@@ -305,7 +306,7 @@ impl Checker {
         let mut i = 0;
         while i < ds.len() {
             let d = &ds[i];
-            let kind = Checker::defn_kind(d);
+            let kind = Self::defn_kind(d);
             let (name, ty, s) = (d.name, d.ty, d.safety);
             let lparams = d.lparams.clone();
             self.add_const(name, lparams, ty, s, kind);

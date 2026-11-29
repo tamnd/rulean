@@ -12,6 +12,7 @@ use rulean_store::{Expr, ExprId, Level, LevelId, LevelListId, Literal, Name, Nam
 use crate::env::ConstKind;
 use crate::memo::Memo;
 use crate::sha256::sha256;
+use crate::source::Source;
 use crate::tc::{Checker, dotted_name};
 
 /// The bit of the `Nat` group: the literal to constructor conversion, the offset rule and all `Nat` operations. Bits 0 to 13 are the binary operations, in the order of the `nat_ops` table.
@@ -326,7 +327,7 @@ impl Digest {
     }
 }
 
-impl Checker {
+impl<S: Source> Checker<S> {
     /// The digest of the constant at slot `s` of the environment, or `None` if the constant cannot be a pinned primitive: an unsafe or partial constant, or a constant that is not a definition, an axiom or an inductive type.
     fn pin_digest(&self, d: &mut Digest, s: u32) -> Option<[u8; 32]> {
         let c = self.env.at(s);

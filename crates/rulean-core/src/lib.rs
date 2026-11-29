@@ -42,6 +42,7 @@ pub mod profile;
 pub mod sched;
 pub mod session;
 pub mod sha256;
+pub mod source;
 pub mod tc;
 pub mod trace;
 pub mod value;

@@ -160,16 +160,26 @@ pub struct Env {
     locked: bool,
     /// The record of the lookups of `find`.
     rec: Record,
+    /// The constants that the source of the checker added during a check (spec perf/06.2). The slot of `side[j]` is `SIDE + j + 1`. `settle` moves them to `consts` after the check, so a check that removes its own constants with `truncate` does not remove them.
+    side: Vec<ConstInfo>,
+    /// The positions in `consts` of the constants that `hide` hid. A constant at such a position is an orphan if the slot of its name is not the position. `settle` removes the orphans.
+    orphans: Vec<usize>,
 }
+
+/// The first slot of the constants of `Env::side`. An environment has fewer constants than this.
+const SIDE: u32 = 1 << 31;
 
 /// The names that `find` looked up since `record_start` (spec 09.6.3). The mirror of `rulean-ffi` compares these names with the Lean environment after a check.
 ///
 /// A lookup of the name `n` sets `mark[n]` to `epoch` and `block[n / 64]` to `epoch`, so `take_record` reads only the blocks with a lookup. A name that is not below `mark.len()` sets `over`. A name is known if `known[n]` is `known_epoch`. A lookup that finds no constant for a name that is not known sets `missed`. A copy of the environment gets an empty record.
+///
+/// With `source` on, the checker gives each name that is not known to its source before the lookup (spec perf/06.2).
 #[derive(Debug, Default)]
 struct Record {
     on: bool,
     over: bool,
     missed: bool,
+    source: bool,
     epoch: u32,
     mark: Vec<u32>,
     block: Vec<u32>,
@@ -201,6 +211,8 @@ impl Env {
             cut: u32::MAX,
             locked: false,
             rec: Record::default(),
+            side: Vec::new(),
+            orphans: Vec::new(),
         }
     }
 
@@ -240,6 +252,87 @@ impl Env {
         let i = n.0 as usize;
         let s = if i < self.slot.len() { self.slot[i] } else { 0 };
         if s > self.cut { 0 } else { s }
+    }
+
+    /// Turns the source of the checker on or off (spec perf/06.2). With the source on, `wants` is true for each name that is not known.
+    pub fn source_on(&mut self, on: bool) {
+        self.rec.source = on;
+    }
+
+    /// True if the source is on and the name is not known. Then the checker gives the name to its source before the lookup.
+    #[inline]
+    pub fn wants(&self, n: NameId) -> bool {
+        let r = &self.rec;
+        let i = n.0 as usize;
+        r.source && !(i < r.known.len() && r.known[i] == r.known_epoch)
+    }
+
+    /// Sets the flag of `missed`, so the check stops with the fault `Missed`. The source uses this if it cannot give the constant of a name.
+    pub fn set_missed(&mut self) {
+        self.rec.missed = true;
+    }
+
+    /// Adds the constant to the side list (`side`). The environment must have no constant with the name. The source of the checker uses this during a check.
+    pub fn add_side(&mut self, c: ConstInfo) {
+        let i = c.name.0 as usize;
+        while self.slot.len() <= i {
+            self.slot.push(0);
+        }
+        self.side.push(c);
+        self.slot[i] = SIDE + self.side.len() as u32;
+    }
+
+    /// Makes the name known, and makes its constant an orphan, so a lookup of the name finds no constant. The source of the checker uses this during a check for a constant that the source does not have. A removal would move the slot of another constant, and the check can hold that slot. An add of the name after this call adds a new constant.
+    pub fn hide(&mut self, n: NameId) {
+        self.mark_known(n);
+        let i = n.0 as usize;
+        if i < self.slot.len() && self.slot[i] != 0 && self.slot[i] < SIDE {
+            self.orphans.push((self.slot[i] - 1) as usize);
+            self.slot[i] = 0;
+        }
+    }
+
+    /// Moves the constants of the side list to the end of `consts`, and removes the orphans. The order of the constants changes, so the caller must hold no slot. The mirror of `rulean-ffi` calls this after a check.
+    pub fn settle(&mut self) {
+        let mut side = core::mem::take(&mut self.side);
+        while let Some(c) = side.pop() {
+            let i = c.name.0 as usize;
+            self.consts.push(c);
+            self.slot[i] = self.consts.len() as u32;
+        }
+        let orphans = core::mem::take(&mut self.orphans);
+        let mut j = 0;
+        while j < orphans.len() {
+            let p = orphans[j];
+            while p < self.consts.len() && self.is_orphan(p) {
+                self.drop_at(p);
+            }
+            j += 1;
+        }
+    }
+
+    /// True if the constant at the position `p` of `consts` is not the constant of its name.
+    fn is_orphan(&self, p: usize) -> bool {
+        let k = self.consts[p].name.0 as usize;
+        !(k < self.slot.len() && self.slot[k] as usize == p + 1)
+    }
+
+    /// Removes the constant at the position `p` of `consts`. The last constant moves to the position, as in `remove`.
+    fn drop_at(&mut self, p: usize) {
+        let last = self.consts.pop();
+        if let Some(c) = last
+            && p < self.consts.len()
+        {
+            let k = c.name.0 as usize;
+            if k < self.slot.len() && self.slot[k] as usize == self.consts.len() + 1 {
+                self.slot[k] = (p + 1) as u32;
+            }
+            self.consts[p] = c;
+        }
+        let len = self.consts.len() as u32;
+        if self.quot_len > len {
+            self.quot_len = len;
+        }
     }
 
     /// Adds the name to the record. `miss` is true if the lookup found no constant.
@@ -361,8 +454,11 @@ impl Env {
 
     /// The constant of a slot that `find` returned. The slot must not be 0.
     pub fn at(&self, s: u32) -> &ConstInfo {
-        let i = (s - 1) as usize;
-        &self.consts[i]
+        if s > SIDE {
+            &self.side[(s - SIDE - 1) as usize]
+        } else {
+            &self.consts[(s - 1) as usize]
+        }
     }
 
     /// Adds the constant. A constant with the same name is replaced (`add_core`). The callers check the name first.
@@ -389,6 +485,9 @@ impl Env {
             self.consts.push(c);
             let n = self.consts.len() as u32;
             self.slot[i] = n;
+        } else if s > SIDE {
+            let k = (s - SIDE - 1) as usize;
+            self.side[k] = c;
         } else {
             let k = (s - 1) as usize;
             self.consts[k] = c;
@@ -410,7 +509,10 @@ impl Env {
         while self.consts.len() > n {
             let i = self.consts.len() - 1;
             let k = self.consts[i].name.0 as usize;
-            self.slot[k] = 0;
+            // An orphan of `hide` is not the constant of its name.
+            if self.slot[k] as usize == i + 1 {
+                self.slot[k] = 0;
+            }
             self.consts.pop();
         }
         // The quotient constants were added after the first `n` constants, so the environment did not have them.

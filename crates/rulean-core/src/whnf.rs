@@ -11,6 +11,7 @@ use crate::env::{ConstKind, RuleInfo};
 use crate::expr;
 use crate::pin::{PIN_NAT, PIN_STRING};
 use crate::session::{S_UNFOLD, S_WHNF, S_WHNF_CORE};
+use crate::source::Source;
 use crate::tc::{
     Checker, ErrorKind, NAT_ADD, NAT_BEQ, NAT_BLE, NAT_DIV, NAT_GCD, NAT_LAND, NAT_LOR, NAT_MOD,
     NAT_MUL, NAT_POW, NAT_SHL, NAT_SHR, NAT_SUB, NAT_XOR,
@@ -78,7 +79,7 @@ enum NatOut {
     None,
 }
 
-impl Checker {
+impl<S: Source> Checker<S> {
     // Literals as constructors.
 
     /// `nat_lit_to_constructor`: `0` is `Nat.zero` and `n+1` is `Nat.succ n`.
@@ -150,7 +151,7 @@ impl Checker {
 
     /// The induct, the number of parameters and the number of fields of a constructor. A name that is not a constructor gives `None`.
     pub(crate) fn ctor_shape(&mut self, n: NameId) -> Option<(NameId, u32, u32)> {
-        let s = self.env.find(n);
+        let s = self.find_const(n);
         if s == 0 {
             return None;
         }
@@ -300,7 +301,7 @@ impl Checker {
         };
         let params = c.lparams.len();
         let s = match first {
-            Some(n) => self.env.find(n),
+            Some(n) => self.find_const(n),
             None => 0,
         };
         s == 0 || params == self.env.at(s).lparams.len()
@@ -376,7 +377,7 @@ impl Checker {
             Expr::Const(n, ls) => (n, ls),
             _ => return None,
         };
-        let slot = self.env.find(rn);
+        let slot = self.find_const(rn);
         if slot == 0 {
             return None;
         }
@@ -691,7 +692,7 @@ impl Checker {
 
     /// `is_delta` for the constant `n` with the levels `ls`.
     pub(crate) fn is_delta_const(&mut self, n: NameId, ls: LevelListId) -> u32 {
-        let s = self.env.find(n);
+        let s = self.find_const(n);
         if s == 0 {
             return 0;
         }
@@ -849,7 +850,7 @@ impl Checker {
         let one = Nat::from_u64(1);
         if base.compare(&one) == core::cmp::Ordering::Greater
             && k != 0
-            && Checker::nat_size(base) > self.nat_max / k
+            && Self::nat_size(base) > self.nat_max / k
         {
             self.fail(ErrorKind::NatTooLarge, e);
             return None;
@@ -867,7 +868,7 @@ impl Checker {
             Some(k) => k,
             None => return None,
         };
-        if !self.check_nat_size(Checker::nat_size(v) + k / 8 + 1, e) {
+        if !self.check_nat_size(Self::nat_size(v) + k / 8 + 1, e) {
             return None;
         }
         let r = v.shift_left(k);
@@ -876,7 +877,7 @@ impl Checker {
 
     /// A binary operation that checks the size of its result (`reduce_bin_nat_op` with `check_size`).
     pub(crate) fn sized(&mut self, e: ExprId, r: Nat) -> Option<ExprId> {
-        if !self.check_nat_size(Checker::nat_size(&r), e) {
+        if !self.check_nat_size(Self::nat_size(&r), e) {
             return None;
         }
         Some(self.mk_nat(r))
@@ -931,7 +932,7 @@ impl Checker {
     /// True if the operation `op` reads or makes a literal of more than `R_NAT_BYTES` bytes. An engine R query before engine F stops at such an operation, because one step of it can take more time than the whole query in engine F (spec perf/11.23).
     fn r_nat_big(&self, op: usize, n1: Option<NatId>, n2: Option<NatId>) -> bool {
         let zero = Nat::zero();
-        let a = Checker::nat_size(self.nat_ref(n1, &zero));
+        let a = Self::nat_size(self.nat_ref(n1, &zero));
         let b = self.nat_ref(n2, &zero);
         let out = if op == NAT_POW {
             match b.to_u64() {
@@ -944,7 +945,7 @@ impl Checker {
                 None => u64::MAX,
             }
         } else {
-            a.saturating_add(Checker::nat_size(b))
+            a.saturating_add(Self::nat_size(b))
         };
         out > R_NAT_BYTES
     }

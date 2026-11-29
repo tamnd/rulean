@@ -16,6 +16,7 @@ use crate::conv::{F_DELTA, F_REC};
 use crate::env::ConstKind;
 use crate::expr;
 use crate::pin::{PIN_NAT, PIN_STRING};
+use crate::source::Source;
 use crate::tc::{
     Checker, ErrorKind, NAT_ADD, NAT_BEQ, NAT_BLE, NAT_DIV, NAT_GCD, NAT_LAND, NAT_LOR, NAT_MOD,
     NAT_MUL, NAT_SHR, NAT_SUB, NAT_XOR,
@@ -54,7 +55,7 @@ const KEY_DEPTH: u32 = 64;
 const UNFOLD_BITS: u32 = 28;
 const UNFOLD_VALUE: u32 = (1 << UNFOLD_BITS) - 1;
 
-impl Checker {
+impl<S: Source> Checker<S> {
     /// The key of the node (tag, a, b) in `k_nodes` (spec 04.12). The same node gives the same key, and two different nodes give different keys.
     fn key_node(&mut self, tag: u32, a: Raw, b: Raw) -> u32 {
         if a < (1 << 27) {
@@ -915,7 +916,7 @@ impl Checker {
             }
         }
         // `cnstr_when_structure` gives the term back when the type is not a structure without recursion and indices. Then the read-back is not necessary. A type that is not in the environment goes on, so that the fault stays the same.
-        let s = self.env.find(induct);
+        let s = self.find_const(induct);
         if s != 0 {
             // The three tests use `&` and not `&&`: Aeneas cannot join the contexts of the branches of `&&` while the match holds a borrow of the environment.
             let structure = match &self.env.at(s).kind {
@@ -957,7 +958,7 @@ impl Checker {
     }
 
     fn iota_value_body(&mut self, c: NameId, us: LevelListId, sp: SpineId) -> Option<ValueId> {
-        let slot = self.env.find(c);
+        let slot = self.find_const(c);
         if slot == 0 {
             return None;
         }

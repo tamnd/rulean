@@ -11,6 +11,7 @@ use crate::expr;
 use crate::level;
 use crate::pin::{PIN_NAT, PIN_STRING};
 use crate::session::S_SUCCESS;
+use crate::source::Source;
 use crate::tc::{Checker, LBool, to_lbool};
 use crate::trace::Rule;
 
@@ -39,7 +40,7 @@ enum Status {
     Diff,
 }
 
-impl Checker {
+impl<S: Source> Checker<S> {
     // The caches. The key is the pair in the order of the hashes, as in the official kernel.
 
     fn pair_seen(&self, success: bool, t: ExprId, s: ExprId) -> bool {
@@ -846,7 +847,7 @@ impl Checker {
     /// The major premise of `e` if `e` is an application of a recursor that is not K-like, the type of the major premise has two or more constructors, and the major premise in weak head normal form has a rigid head.
     fn stuck_rec_major(&mut self, e: ExprId) -> Option<ExprId> {
         let n = self.const_name(expr::app_fn(&self.st, e));
-        let slot = self.env.find(n);
+        let slot = self.find_const(n);
         let r = if slot == 0 {
             None
         } else {
@@ -879,7 +880,7 @@ impl Checker {
 
     /// True if `n` is an inductive type with two or more constructors. Such a type has no structure eta and is not unit-like.
     fn many_ctors(&mut self, n: NameId) -> bool {
-        let s = self.env.find(n);
+        let s = self.find_const(n);
         if s == 0 {
             return false;
         }

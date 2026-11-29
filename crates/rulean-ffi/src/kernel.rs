@@ -28,9 +28,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-use rulean_core::env::{ConstInfo, ConstKind};
+use rulean_core::env::{ConstInfo, ConstKind, Env};
 use rulean_core::expr;
-use rulean_core::tc::{Checker, ErrorKind, Fault, NAT_MAX_BYTES};
+use rulean_core::source::Source;
+use rulean_core::tc::{ErrorKind, Fault, NAT_MAX_BYTES};
 use rulean_format::{Decl, Safety};
 use rulean_store::{BinderInfo, Expr, ExprId, NameId, Raw, Store};
 
@@ -150,17 +151,73 @@ enum Part {
 /// The largest memory of a mirror in bytes. Above it, the next call makes a new mirror, because the store keeps the terms of each declaration.
 const MAX_MIRROR_BYTES: usize = 2 << 30;
 
-/// The heartbeat limit of the first pass of `add_decl`, if the limit of the call is not smaller. A pass can see a constant that the mirror does not have yet, or a stale constant. Then the check can take a long path, or a path that does not stop, before it gives a result. If a pass stops at its limit and all its lookups agree with the Lean environment, the next pass has a limit that is `PASS_GROWTH` times larger, but not larger than the limit of the call.
-const PASS_HEARTBEATS: u64 = 1_000_000;
-
-/// The factor of the heartbeat limit of a pass after a pass that stopped at its limit with lookups that agree.
-const PASS_GROWTH: u64 = 10;
-
-/// The number of steps that a lazy walk goes from the names of the declaration and from the names of the lookups that did not agree. A conversion of a constant costs much less than a pass of the check, so the walk converts some constants that the check does not use. In the smoke test of `lean-build`, 3 steps gave less time than 1, 2 or 4 steps.
+/// The number of steps that the lazy walk before a check goes from the names of the declaration. A conversion of a constant costs much less than a pass of the check, so the walk converts some constants that the check does not use. In the smoke test of `lean-build`, 3 steps gave less time than 1, 2 or 4 steps, with a check that ran again after a lookup that did not agree.
 const PRELOAD_DEPTH: u32 = 3;
 
-/// The largest number of passes of one `add_decl` call. Each pass changes the mirror, marks a new name as known, or has a larger heartbeat limit, so this is a guard only.
-const MAX_PASSES: u32 = 10_000;
+/// The number of steps that a walk of the source goes from a name that the check looks up (`Kernel::load`, spec perf/06.2). The check does not run again after a lookup, so the walk converts only the constants that the check uses.
+const LOAD_DEPTH: u32 = 0;
+
+/// The largest number of passes of one `add_decl` call. A pass runs again only after a new mirror, so this is a guard only.
+const MAX_PASSES: u32 = 4;
+
+/// The checker of a mirror, with the source of `add_decl`.
+type Checker = rulean_core::tc::Checker<Lookup>;
+
+/// The source of the checker of a mirror (spec perf/06.2). During a check of `add_decl`, the checker gives each name that is not known to it, and it makes the mirror agree with the Lean environment of the call for the name (`Kernel::load`). On the calling thread, `kernel` and `state` are the addresses of the kernel and of the state of the call. On a worker thread of `check_with_token`, `remote` sends the name to the calling thread and waits for its answer. Outside a check, the source of the environment is off, and the checker does not use this.
+#[derive(Debug, Default)]
+pub(crate) struct Lookup {
+    kernel: usize,
+    state: usize,
+    remote: Option<Remote>,
+}
+
+/// The channels of a check on a worker thread: the messages to the calling thread, and the answers of the calling thread.
+#[derive(Debug)]
+struct Remote {
+    tx: mpsc::Sender<Msg>,
+    rx: mpsc::Receiver<()>,
+}
+
+/// A message of a worker thread to the calling thread: the result of the check, or a name for the source with the addresses of the store and of the environment of the checker.
+enum Msg {
+    Done(Box<Checked>),
+    Load(usize, usize, NameId),
+}
+
+/// The state of the source during a check of `add_decl`: the Lean environment of the call, the number of constants before the check, and the parts of the mirror that a walk uses. `fault` is the first walk that did not succeed.
+struct LoadState {
+    env: u64,
+    before: usize,
+    origin: BTreeMap<u32, Entry>,
+    fixed: HashSet<u32>,
+    cache: conv::Cache,
+    fault: Option<Miss>,
+}
+
+impl Source for Lookup {
+    fn load(&mut self, st: &mut Store, env: &mut Env, n: NameId) {
+        if let Some(r) = &self.remote {
+            let st = st as *mut Store as usize;
+            let e = env as *mut Env as usize;
+            // The calling thread uses the store and the environment while this thread waits. If the calling thread stopped the call, the check stops.
+            if r.tx.send(Msg::Load(st, e, n)).is_err() || r.rx.recv().is_err() {
+                env.mark_known(n);
+                env.set_missed();
+            }
+            return;
+        }
+        if self.kernel == 0 || self.state == 0 {
+            env.mark_known(n);
+            env.set_missed();
+            return;
+        }
+        // SAFETY: `add_decl` sets the addresses for the time of the check on its thread, and it does not use the kernel or the state in another way during the check.
+        unsafe {
+            let k = &*(self.kernel as *const Kernel<'static>);
+            k.load(&mut *(self.state as *mut LoadState), st, env, n);
+        }
+    }
+}
 
 /// A constant of the mirror: the `ConstantInfo` object of the Lean environment and the constants that it refers to. The mirror of `add_decl` loads a constant only when a check looks it up, so its entries do not keep the constants that they refer to. The entry owns one reference to the object, so the runtime cannot free the object or change it in place. Thus an object at the same address is the same constant.
 #[derive(Debug)]
@@ -176,15 +233,13 @@ struct Mirror {
     origin: BTreeMap<u32, Entry>,
     /// The constants that the checker knows by name, from the last walk. The checker reads some of them only one time, for example a pin, so the mirror does not replace or remove them.
     fixed: HashSet<u32>,
-    /// The count of the names of `MirrorPool::missed` that a walk of this mirror had in its queue.
-    hot: usize,
     /// The handles of the persistent objects that the conversions into the store of the checker made (spec 09.6.3).
     cache: conv::Cache,
 }
 
 impl Mirror {
     fn new() -> Mirror {
-        let mut chk = Checker::new(Store::new());
+        let mut chk = Checker::with_source(Store::new(), Lookup::default());
         chk.kernel_api = true;
         chk.nat_max = nat_max();
         chk.sess.on = false;
@@ -192,7 +247,6 @@ impl Mirror {
             chk,
             origin: BTreeMap::new(),
             fixed: HashSet::default(),
-            hot: 0,
             cache: conv::Cache::default(),
         }
     }
@@ -202,8 +256,6 @@ impl Mirror {
 #[derive(Debug, Default)]
 pub struct MirrorPool {
     mirrors: Mutex<Vec<Mirror>>,
-    /// The `Name` objects of the constants that a check of a mirror looked up and that the mirror did not have, in the order of the first lookup. The walk of `add_decl` starts also from each name that the mirror did not have in its queue before, so that the other mirrors do not run a check again for the same name. The pool keeps a reference to each name and does not give it back.
-    missed: Mutex<Vec<u64>>,
 }
 
 impl MirrorPool {
@@ -211,7 +263,6 @@ impl MirrorPool {
     pub const fn new() -> MirrorPool {
         MirrorPool {
             mirrors: Mutex::new(Vec::new()),
-            missed: Mutex::new(Vec::new()),
         }
     }
 }
@@ -267,8 +318,9 @@ pub struct Timing {
     pub rebuilds: u64,
     /// The checks that ran again. See `MirrorStats`.
     pub rechecks: u64,
-    /// The part of `rechecks` that ran again because a lookup found no constant for a name that was not known (`ErrorKind::Missed`).
-    pub missed: u64,
+    /// The names that the checks gave to the source of the mirror (`Kernel::load`, spec perf/06.2), and the time of these calls. The time is a part of `check_ns`.
+    pub loads: u64,
+    pub load_ns: u64,
     /// The part of `check_ns` in the checks that ran again.
     pub recheck_ns: u64,
 }
@@ -278,7 +330,7 @@ impl Timing {
     pub fn report(&self) -> String {
         let ms = |ns: u64| ns as f64 / 1e6;
         let mut r = format!(
-            "rulean-ffi timing: {} declarations, declarations {:.1} ms, mirror {:.1} ms (conversion {:.1} ms, {} converted, {} reused, {} replaced, {} removed, {} rebuilds), check {:.1} ms ({} rechecks, {} after a missed lookup, {:.1} ms in the checks that ran again), results {:.1} ms, C++ kernel {:.1} ms",
+            "rulean-ffi timing: {} declarations, declarations {:.1} ms, mirror {:.1} ms (conversion {:.1} ms, {} converted, {} reused, {} replaced, {} removed, {} rebuilds), check {:.1} ms ({} rechecks, {:.1} ms in the checks that ran again, {} lookups of the source, {:.1} ms in the source), results {:.1} ms, C++ kernel {:.1} ms",
             self.decls,
             ms(self.decl_ns),
             ms(self.mirror_ns),
@@ -290,8 +342,9 @@ impl Timing {
             self.rebuilds,
             ms(self.check_ns),
             self.rechecks,
-            self.missed,
             ms(self.recheck_ns),
+            self.loads,
+            ms(self.load_ns),
             ms(self.result_ns),
             ms(self.cpp_ns)
         );
@@ -368,7 +421,8 @@ static T_REPLACED: AtomicU64 = AtomicU64::new(0);
 static T_REMOVED: AtomicU64 = AtomicU64::new(0);
 static T_REBUILDS: AtomicU64 = AtomicU64::new(0);
 static T_RECHECKS: AtomicU64 = AtomicU64::new(0);
-static T_MISSED: AtomicU64 = AtomicU64::new(0);
+static T_LOADS: AtomicU64 = AtomicU64::new(0);
+static T_LOAD: AtomicU64 = AtomicU64::new(0);
 static T_RECHECK: AtomicU64 = AtomicU64::new(0);
 
 /// Adds the time since `t` to the counter `c`, and gives the time in nanoseconds.
@@ -395,8 +449,9 @@ pub fn timing() -> Timing {
         removed: get(&T_REMOVED),
         rebuilds: get(&T_REBUILDS),
         rechecks: get(&T_RECHECKS),
-        missed: get(&T_MISSED),
         recheck_ns: get(&T_RECHECK),
+        loads: get(&T_LOADS),
+        load_ns: get(&T_LOAD),
     }
 }
 
@@ -509,43 +564,53 @@ impl<'a> Kernel<'a> {
         } else {
             max_heartbeat as u64
         };
-        let mut budget = PASS_HEARTBEATS;
         let mut rebuilt = false;
         let mut passes = 0;
         let (m, before, fault) = loop {
-            // `convert_and_mirror` can make a new mirror with the default limit, so the call sets the limit after it.
-            let limit = budget.min(cap);
-            m.chk.max_heartbeat = if limit == u64::MAX { 0 } else { limit };
+            // `convert_and_mirror` can make a new mirror with the default limit, so the call sets the limit after it. The check has one pass with the limit of the call, because each lookup sees the Lean environment of the call (spec perf/06.2).
+            m.chk.max_heartbeat = if cap == u64::MAX { 0 } else { cap };
             m.chk.max_rec_depth = max_rec_depth as u64;
             m.chk.diag_on = diag.is_some();
             m.chk.clear_diag();
+            // The record clears the flag of `missed`, and the check does not record its lookups.
             let held = m.chk.st.name_count();
             m.chk.env.record_start(held);
+            m.chk.env.record_stop();
             let before = m.chk.env.len();
             let Mirror {
-                chk,
+                mut chk,
                 origin,
                 fixed,
-                hot,
                 cache,
             } = m;
+            let mut ls = LoadState {
+                env,
+                before,
+                origin,
+                fixed,
+                cache,
+                fault: None,
+            };
+            chk.env.source_on(true);
             let t = Instant::now();
             // SAFETY: the caller gives `cancel`, and the call borrows it.
             let (mut chk, dd, fault) = match unsafe { token(cancel) } {
                 None => {
-                    let mut chk = chk;
+                    chk.src.kernel = self as *const Kernel<'_> as usize;
+                    chk.src.state = &mut ls as *mut LoadState as usize;
                     let f = chk.add_decl(&d);
+                    chk.src.kernel = 0;
+                    chk.src.state = 0;
                     (chk, d, f)
                 }
                 // SAFETY: the caller gives `env` and `cancel`.
-                Some(tk) => match unsafe { check_with_token(chk, d, tk) } {
+                Some(tk) => match unsafe { check_with_token(self, &mut ls, chk, d, tk) } {
                     Ok(r) => r,
                     Err(x) => {
-                        let mut origin = origin;
                         // The checker of the mirror is on the thread of the check, so the call drops the mirror.
-                        // SAFETY: the mirror owns the references of `origin`, and the call owns `diag`.
+                        // SAFETY: the mirror owns the references of `ls.origin`, and the call owns `diag`.
                         unsafe {
-                            self.release_origin(&mut origin);
+                            self.release_origin(&mut ls.origin);
                             self.drop_diag(diag);
                         }
                         // SAFETY: the caller gives `env`. The exception has no `Store` objects, so an empty `Store` is sufficient.
@@ -554,122 +619,66 @@ impl<'a> Kernel<'a> {
                 },
             };
             let check_ns = add_time(&T_CHECK, t);
-            chk.env.record_stop();
-            let (looked, over) = chk.env.take_record();
-            // A name of `looked` agrees with `env`, or the walk below makes it agree.
-            for n in &looked {
-                chk.env.mark_known(*n);
-            }
+            chk.env.source_on(false);
             d = dd;
+            let LoadState {
+                origin,
+                fixed,
+                cache,
+                fault: miss,
+                ..
+            } = ls;
             m = Mirror {
                 chk,
                 origin,
                 fixed,
-                hot,
                 cache,
             };
-            let t = Instant::now();
-            // SAFETY: the caller gives `env`.
-            let stale =
-                unsafe { self.stale_lookups(env, &m, looked, over.then_some(held), before) };
-            let timeout = matches!(&fault, Some(f) if f.kind == ErrorKind::Heartbeat);
-            let missed = matches!(&fault, Some(f) if f.kind == ErrorKind::Missed);
             passes += 1;
-            if passes > MAX_PASSES {
+            let miss = match miss {
+                None if matches!(&fault, Some(f) if f.kind == ErrorKind::Missed) => Some(
+                    Miss::Fault("rulean: a lookup of the check found no constant".to_string()),
+                ),
+                x => x,
+            };
+            let miss = match miss {
+                None => break (m, before, fault),
+                Some(Miss::Stale) if rebuilt || passes >= MAX_PASSES => {
+                    Miss::Fault("rulean: the new mirror is stale".to_string())
+                }
+                Some(x) => x,
+            };
+            if let Miss::Fault(msg) = miss {
                 // SAFETY: the call owns `diag`, and the caller gives `env`.
                 let r = unsafe {
                     self.drop_diag(diag);
-                    let x = Exc::Other("rulean: the check of the mirror did not stop".to_string());
-                    self.error(env, &m.chk.st, x)
+                    self.error(env, &m.chk.st, Exc::Other(msg))
                 };
-                self.put(m);
+                // SAFETY: the mirror owns its references.
+                unsafe { self.release(m) };
                 return r;
             }
-            if stale.is_empty() && !missed && !(timeout && limit < cap) {
-                add_time(&T_MIRROR, t);
-                break (m, before, fault);
-            }
+            // A constant that the checker knows by name, or a constant without an origin, is not the constant of the Lean environment. The call makes a new mirror and checks again.
+            rebuilt = true;
             T_RECHECKS.fetch_add(1, Ordering::Relaxed);
             T_RECHECK.fetch_add(check_ns, Ordering::Relaxed);
-            if missed {
-                T_MISSED.fetch_add(1, Ordering::Relaxed);
-            }
             self.stats.set(MirrorStats {
                 rechecks: self.stats.get().rechecks + 1,
                 ..self.stats.get()
             });
-            // The check runs again on the environment of the mirror before the pass.
-            m.chk.env.truncate(before);
-            if stale.is_empty() {
-                // A lookup with no constant stopped the check, and now its name is known. Or the limit of the pass stopped the check, but the limit of the call is larger.
-                if !missed {
-                    budget = budget.saturating_mul(PASS_GROWTH);
-                }
-                add_time(&T_MIRROR, t);
-                continue;
-            }
-            let was = self.stats.get();
-            // The names that the mirror did not have before the walk.
-            let new: Vec<NameId> = if missed && self.pool.is_some() {
-                stale
-                    .iter()
-                    .filter(|n| !m.origin.contains_key(&n.0))
-                    .copied()
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            // SAFETY: the caller gives `env`.
-            let walked = unsafe { self.walk(env, &mut m, stale, true) };
-            add_time(&T_MIRROR, t);
-            let now = self.stats.get();
-            let changed = (now.converted, now.replaced, now.removed)
-                != (was.converted, was.replaced, was.removed);
-            let walked = match walked {
-                // A walk that changes no constant gives the same pass again.
-                Ok(()) if !changed => Err(Miss::Fault(
-                    "rulean: the mirror does not agree with the Lean environment".to_string(),
-                )),
-                w => w,
-            };
-            match walked {
-                Ok(()) => self.note_missed(&m, &new),
-                Err(Miss::Fault(msg)) => {
-                    // SAFETY: the call owns `diag`, and the caller gives `env`.
-                    let r = unsafe {
-                        self.drop_diag(diag);
-                        self.error(env, &m.chk.st, Exc::Other(msg))
-                    };
-                    self.put(m);
-                    return r;
-                }
-                Err(Miss::Stale) if !rebuilt => {
-                    rebuilt = true;
-                    T_REBUILDS.fetch_add(1, Ordering::Relaxed);
-                    self.stats.set(MirrorStats {
-                        rebuilds: self.stats.get().rebuilds + 1,
-                        ..self.stats.get()
-                    });
-                    let old = std::mem::replace(&mut m, Mirror::new());
-                    // SAFETY: the mirror owns its references.
-                    unsafe { self.release(old) };
-                    // SAFETY: the caller gives `env` and `decl`.
-                    let conv = unsafe { self.convert_and_mirror(env, &mut m, decl) };
-                    d = match conv {
-                        Ok(d) => d,
-                        Err(x) => {
-                            // SAFETY: the call owns `diag`, and the caller gives `env`.
-                            let r = unsafe {
-                                self.drop_diag(diag);
-                                self.error(env, &m.chk.st, x)
-                            };
-                            self.put(m);
-                            return r;
-                        }
-                    };
-                }
-                Err(Miss::Stale) => {
-                    let x = Exc::Other("rulean: the new mirror is stale".to_string());
+            T_REBUILDS.fetch_add(1, Ordering::Relaxed);
+            self.stats.set(MirrorStats {
+                rebuilds: self.stats.get().rebuilds + 1,
+                ..self.stats.get()
+            });
+            let old = std::mem::replace(&mut m, Mirror::new());
+            // SAFETY: the mirror owns its references.
+            unsafe { self.release(old) };
+            // SAFETY: the caller gives `env` and `decl`.
+            let conv = unsafe { self.convert_and_mirror(env, &mut m, decl) };
+            d = match conv {
+                Ok(d) => d,
+                Err(x) => {
                     // SAFETY: the call owns `diag`, and the caller gives `env`.
                     let r = unsafe {
                         self.drop_diag(diag);
@@ -678,7 +687,7 @@ impl<'a> Kernel<'a> {
                     self.put(m);
                     return r;
                 }
-            }
+            };
         };
         if beats_log().is_some() {
             let name = decl_names(&d)
@@ -691,7 +700,6 @@ impl<'a> Kernel<'a> {
             chk,
             origin,
             fixed,
-            hot,
             cache,
         } = m;
         let t = Instant::now();
@@ -701,7 +709,7 @@ impl<'a> Kernel<'a> {
                 env,
                 chk,
                 origin,
-                (fixed, hot, cache),
+                (fixed, cache),
                 (d, fault),
                 (before, decl, diag),
             )
@@ -720,7 +728,7 @@ impl<'a> Kernel<'a> {
         env: u64,
         mut chk: Checker,
         origin: BTreeMap<u32, Entry>,
-        (fixed, hot, cache): (HashSet<u32>, usize, conv::Cache),
+        (fixed, cache): (HashSet<u32>, conv::Cache),
         (d, fault): (Decl, Option<Fault>),
         (before, decl, diag): (usize, u64, Option<u64>),
     ) -> u64 {
@@ -737,7 +745,6 @@ impl<'a> Kernel<'a> {
                 chk,
                 origin,
                 fixed,
-                hot,
                 cache,
             });
             return r;
@@ -748,7 +755,6 @@ impl<'a> Kernel<'a> {
             chk,
             origin,
             fixed,
-            hot,
             cache,
         };
         match r {
@@ -1035,8 +1041,10 @@ impl<'a> Kernel<'a> {
         }
     }
 
-    /// Keeps the mirror `m` for the next call.
+    /// Keeps the mirror `m` for the next call. The constants that the source added during the check go to the main list of the environment, and the hidden constants are removed (`Env::settle`).
     fn put(&self, m: Mirror) {
+        let mut m = m;
+        m.chk.env.settle();
         if let Some(p) = self.pool {
             p.mirrors.lock().unwrap_or_else(|e| e.into_inner()).push(m);
             return;
@@ -1046,51 +1054,6 @@ impl<'a> Kernel<'a> {
             // SAFETY: the mirror owns its references.
             unsafe { self.release(old) };
         }
-    }
-
-    /// Puts the `Name` objects of the constants `names` of the mirror in `MirrorPool::missed`, if the kernel has a pool and the list does not have the object. The object is shared between threads, because `share` marked its `ConstantInfo` object.
-    fn note_missed(&self, m: &Mirror, names: &[NameId]) {
-        let Some(p) = self.pool else {
-            return;
-        };
-        if names.is_empty() {
-            return;
-        }
-        let mut list = p.missed.lock().unwrap_or_else(|e| e.into_inner());
-        for n in names {
-            if let Some(e) = m.origin.get(&n.0) {
-                // The field of `walk`.
-                let name = self.field(self.field(self.field(e.ci, 0), 0), 0);
-                if !list.contains(&name) {
-                    // SAFETY: the entry keeps the `ConstantInfo` object alive, and the object has the name. The list keeps the new reference.
-                    unsafe { self.rt.inc(name) };
-                    list.push(name);
-                }
-            }
-        }
-    }
-
-    /// Puts the names of `MirrorPool::missed` that a walk of `m` did not have in its queue in `queue`.
-    fn add_missed(&self, m: &mut Mirror, queue: &mut Vec<NameId>) -> Result<(), Miss> {
-        let Some(p) = self.pool else {
-            return Ok(());
-        };
-        let names: Vec<u64> = {
-            let list = p.missed.lock().unwrap_or_else(|e| e.into_inner());
-            if m.hot >= list.len() {
-                return Ok(());
-            }
-            let v = list[m.hot..].to_vec();
-            m.hot = list.len();
-            v
-        };
-        // The list keeps the names alive while the converter exists.
-        let mut conv = Converter::with_cache(&self.h, &mut m.chk.st, &mut m.cache);
-        for o in names {
-            let n = conv.name(o).map_err(|f| Miss::Fault(f.to_string()))?;
-            queue.push(n);
-        }
-        Ok(())
     }
 
     /// The counts of the mirror of this kernel since it was made.
@@ -1716,9 +1679,6 @@ impl<'a> Kernel<'a> {
     ) -> Result<(), Miss> {
         m.chk.env.known_reset();
         let mut queue = names;
-        if lazy {
-            self.add_missed(m, &mut queue)?;
-        }
         let chk = &m.chk;
         const_refs(&chk.st, terms, &mut HashSet::default(), &mut queue);
         let first = queue.len();
@@ -1776,7 +1736,7 @@ impl<'a> Kernel<'a> {
         &self,
         env: u64,
         m: &mut Mirror,
-        mut queue: Vec<NameId>,
+        queue: Vec<NameId>,
         lazy: bool,
     ) -> Result<(), Miss> {
         let Mirror {
@@ -1786,27 +1746,103 @@ impl<'a> Kernel<'a> {
             cache,
             ..
         } = m;
+        let depth = if lazy { Some(PRELOAD_DEPTH) } else { None };
+        // SAFETY: the caller gives `env`.
+        unsafe {
+            self.walk_parts(
+                env,
+                (&mut chk.st, &mut chk.env),
+                (origin, fixed, cache),
+                queue,
+                depth,
+                None,
+            )
+        }
+    }
+
+    /// Makes the mirror agree with the Lean environment `env` for the name `n` during a check of `add_decl` (spec perf/06.2). The source of the checker calls this for each name that is not known. The walk goes `LOAD_DEPTH` steps from the name. A constant that the mirror does not have goes to the side list of the environment (`Env::add_side`), and a constant that only the mirror has becomes hidden (`Env::hide`). A constant after `ls.before` without an origin is a new constant of the check, so the name only becomes known. If the walk does not succeed, `ls.fault` keeps the reason, and the check stops (`Env::set_missed`).
+    ///
+    /// # Safety
+    ///
+    /// `ls.env` is a live `Kernel.Environment` object. `st` and `cenv` are the store and the environment of the checker of the mirror of `ls`.
+    unsafe fn load(&self, ls: &mut LoadState, st: &mut Store, cenv: &mut Env, n: NameId) {
+        let t = Instant::now();
+        T_LOADS.fetch_add(1, Ordering::Relaxed);
+        if ls.fault.is_none() {
+            // The constants of the mirror stay after the check, so their terms go to the frozen tier.
+            let scratch = st.uses_scratch();
+            st.set_scratch(false);
+            cenv.source_on(false);
+            // SAFETY: the contract of the function.
+            let r = unsafe {
+                self.walk_parts(
+                    ls.env,
+                    (st, cenv),
+                    (&mut ls.origin, &mut ls.fixed, &mut ls.cache),
+                    vec![n],
+                    Some(LOAD_DEPTH),
+                    Some(ls.before),
+                )
+            };
+            cenv.source_on(true);
+            st.set_scratch(scratch);
+            if let Err(x) = r {
+                ls.fault = Some(x);
+            }
+        }
+        if ls.fault.is_some() {
+            cenv.mark_known(n);
+            cenv.set_missed();
+        }
+        add_time(&T_LOAD, t);
+    }
+
+    /// The walk of `walk` and `load` over the store and the environment of a checker and the parts of its mirror. `depth` is the number of steps of a lazy walk, or `None` for a walk to all the constants that the check can use. `during` is the number of constants before the check for a walk during a check, as `load` tells.
+    ///
+    /// # Safety
+    ///
+    /// `env` is a live `Kernel.Environment` object. The call does not consume it.
+    unsafe fn walk_parts(
+        &self,
+        env: u64,
+        (st, cenv): (&mut Store, &mut Env),
+        (origin, fixed, cache): (
+            &mut BTreeMap<u32, Entry>,
+            &mut HashSet<u32>,
+            &mut conv::Cache,
+        ),
+        mut queue: Vec<NameId>,
+        depth: Option<u32>,
+        during: Option<usize>,
+    ) -> Result<(), Miss> {
+        let lazy = depth.is_some();
         let mut stats = self.stats.get();
         let start = stats;
         let mut seen = HashSet::default();
         // In lazy mode, the walk goes `PRELOAD_DEPTH` steps from the names of the first queue: a converted constant with `k` steps left puts the constants that it refers to in the queue with `k - 1` steps left. The check then needs fewer passes.
-        let mut roots: HashMap<u32, u32> = if lazy {
-            queue.iter().map(|n| (n.0, PRELOAD_DEPTH)).collect()
-        } else {
-            HashMap::default()
+        let mut roots: HashMap<u32, u32> = match depth {
+            Some(k) => queue.iter().map(|n| (n.0, k)).collect(),
+            None => HashMap::default(),
         };
         // The `ConstantInfo` objects of the entries that the walk replaced or removed. The walk gives back their references after the converter is dropped, so that no object of the tables of the converter is freed while the converter exists.
         let mut old = Vec::new();
         // One converter for the walk, so that the constants share the tables of the conversion. The objects of the tables stay alive while the converter exists, because each constant that the walk converts keeps its reference in `origin`, and the walk keeps the references of `old`.
-        let mut conv = Converter::with_cache(&self.h, &mut chk.st, cache);
+        let mut conv = Converter::with_cache(&self.h, st, cache);
         let walk = 'walk: {
             while let Some(n) = queue.pop() {
                 if !seen.insert(n.0) {
                     continue;
                 }
                 // If the walk does not stop, the mirror agrees with `env` for this name after the walk.
-                chk.env.mark_known(n);
+                cenv.mark_known(n);
                 let e = origin.get(&n.0);
+                if let Some(before) = during
+                    && e.is_none()
+                    && cenv.find_any(n) as usize > before
+                {
+                    // A new constant of the check.
+                    continue;
+                }
                 // SAFETY: the caller gives `env`. The `ConstantInfo` object of an entry is live, because the entry keeps a reference to it. Its first field is the value of the constant, and the first field of the value is its `ConstantVal`, with the `Name` object of the constant. The call gives `find` a new reference to the name. This lookup does not make a new `Name` object, so it costs less than `lookup`.
                 let ci = unsafe {
                     match e {
@@ -1820,13 +1856,18 @@ impl<'a> Kernel<'a> {
                 };
                 match (ci, e) {
                     (None, None) => {
-                        if chk.env.contains(n) {
+                        if cenv.contains(n) {
                             break 'walk Err(Miss::Stale);
                         }
                     }
                     (None, Some(_)) => {
-                        // Only the mirror has the constant, for example a constant of another branch of the elaborator. The check must not find it.
-                        if fixed.contains(&n.0) || !chk.env.remove(n) {
+                        // Only the mirror has the constant, for example a constant of another branch of the elaborator. The check must not find it. During a check, a removal moves the slot of another constant, so the constant becomes hidden.
+                        if fixed.contains(&n.0) || cenv.find_any(n) == 0 {
+                            break 'walk Err(Miss::Stale);
+                        }
+                        if during.is_some() {
+                            cenv.hide(n);
+                        } else if !cenv.remove(n) {
                             break 'walk Err(Miss::Stale);
                         }
                         if let Some(e) = origin.remove(&n.0) {
@@ -1840,9 +1881,9 @@ impl<'a> Kernel<'a> {
                         if !lazy {
                             queue.extend_from_slice(&e.refs);
                         } else if fixed.contains(&n.0) {
-                            let s = chk.env.find(n);
+                            let s = cenv.find(n);
                             if s != 0 {
-                                fixed_ctors(&chk.env.at(s).kind, fixed, &mut queue);
+                                fixed_ctors(&cenv.at(s).kind, fixed, &mut queue);
                             }
                         }
                         stats.reused += 1;
@@ -1850,7 +1891,7 @@ impl<'a> Kernel<'a> {
                     (Some(ci), e) => {
                         // A constant of the mirror with a different object is replaced. `Env::add` replaces the constant with the same name.
                         let replace = e.is_some();
-                        if (replace && fixed.contains(&n.0)) || (!replace && chk.env.contains(n)) {
+                        if (replace && fixed.contains(&n.0)) || (!replace && cenv.contains(n)) {
                             // SAFETY: the call owns `ci`.
                             unsafe { self.rt.dec(ci) };
                             break 'walk Err(Miss::Stale);
@@ -1889,7 +1930,11 @@ impl<'a> Kernel<'a> {
                             queue.extend_from_slice(&refs);
                             refs
                         };
-                        chk.env.add(k);
+                        if during.is_some() && !replace {
+                            cenv.add_side(k);
+                        } else {
+                            cenv.add(k);
+                        }
                         // SAFETY: `ci` is a live object of this thread.
                         unsafe { self.share(ci) };
                         // The entry keeps the reference of `ci`.
@@ -1918,54 +1963,6 @@ impl<'a> Kernel<'a> {
             T_REMOVED.fetch_add(stats.removed - start.removed, Ordering::Relaxed);
         }
         Ok(())
-    }
-
-    /// The names of `names` for which the check of a pass found another result than the Lean environment `env` gives, as `lookup_agrees` decides. If `created` is a count of names, a lookup had a name that the record cannot hold, so the call also compares each name of the store from that count. A constant after the first `before` constants is a new constant of the pass, so the mirror did not have it before the pass.
-    ///
-    /// # Safety
-    ///
-    /// `env` is a live `Kernel.Environment` object. The call does not consume it.
-    unsafe fn stale_lookups(
-        &self,
-        env: u64,
-        m: &Mirror,
-        mut names: Vec<NameId>,
-        created: Option<usize>,
-        before: usize,
-    ) -> Vec<NameId> {
-        if let Some(k) = created {
-            names.extend((k..m.chk.st.name_count()).map(|i| NameId(i as u32)));
-        }
-        let mut stale = Vec::new();
-        for n in names {
-            let s = m.chk.env.find_any(n) as usize;
-            let e = if s > before { None } else { m.origin.get(&n.0) };
-            // SAFETY: the caller gives `env`. The `ConstantInfo` object of an entry is live, and its name is the field of `walk`.
-            let ci = unsafe {
-                match e {
-                    Some(e) => {
-                        let name = self.field(self.field(self.field(e.ci, 0), 0), 0);
-                        self.rt.inc(name);
-                        self.find(env, name)
-                    }
-                    None => self.lookup(env, &m.chk.st, n),
-                }
-            };
-            let agrees = match (ci, e) {
-                // Lean does not have the constant, and the mirror did not have it before the pass.
-                (None, None) => s == 0 || s > before,
-                (Some(ci), Some(e)) => ci == e.ci,
-                _ => false,
-            };
-            if let Some(ci) = ci {
-                // SAFETY: the call owns `ci`.
-                unsafe { self.rt.dec(ci) };
-            }
-            if !agrees {
-                stale.push(n);
-            }
-        }
-        stale
     }
 
     /// Gives `Except.error` with the exception `x`. The call consumes `env`: the exception keeps it, or the call gives it back.
@@ -2097,8 +2094,8 @@ unsafe fn is_set(tk: u64) -> bool {
 /// The result of a check on a worker thread: the checker, the declaration and the fault.
 type Checked = (Checker, Decl, Option<Fault>);
 
-/// A check for a worker thread, and the channel of its result.
-type Job = (Checker, Decl, mpsc::Sender<Checked>);
+/// A check for a worker thread, and the channel of its messages.
+type Job = (Checker, Decl, mpsc::Sender<Msg>);
 
 /// The worker threads of `check_with_token` that have no check. Each sender gives a check to one of them. A worker thread puts its sender back before it sends the result of its check, so the next call can use it again.
 static WORKERS: Mutex<Vec<mpsc::Sender<Job>>> = Mutex::new(Vec::new());
@@ -2118,20 +2115,24 @@ fn start_worker() -> std::io::Result<mpsc::Sender<Job>> {
                     .unwrap_or_else(|e| e.into_inner())
                     .push(me.clone());
                 // The receiver is gone if the token was set. The result is then not necessary.
-                let _ = tx.send((chk, d, f));
+                let _ = tx.send(Msg::Done(Box::new((chk, d, f))));
             }
         })?;
     Ok(jobs)
 }
 
-/// Checks `d` on a worker thread and reads the cancel token `tk` on the calling thread until the check stops. The result is `Exc::Interrupted` if the token is set first. The check then continues on its thread until it stops, and the call discards its result. The check uses no Lean object, so it is safe after the call returns. The worker threads stay after a check, so a call makes a new thread only if all the worker threads have a check.
+/// Checks `d` on a worker thread and reads the cancel token `tk` on the calling thread until the check stops. The result is `Exc::Interrupted` if the token is set first. The check then continues on its thread until it stops, and the call discards its result. The worker threads stay after a check, so a call makes a new thread only if all the worker threads have a check.
+///
+/// The source of the checker sends each name that it gets to the calling thread, which makes the mirror agree for the name with `k.load` and the state `ls` (spec perf/06.2). The worker thread waits for the answer, so only one thread uses the store and the environment of the checker at a time. After the call returns, a name of the source gets no answer, so the check stops at its next lookup and uses no Lean object.
 ///
 /// If the process cannot make a thread, the result is `Exc::Other` with the reason.
 ///
 /// # Safety
 ///
-/// `tk` is a live `IO.CancelToken` object during the call.
+/// `tk` is a live `IO.CancelToken` object during the call. `ls.env` is a live `Kernel.Environment` object.
 unsafe fn check_with_token(
+    k: &Kernel<'_>,
+    ls: &mut LoadState,
     chk: Checker,
     d: Decl,
     tk: u64,
@@ -2141,6 +2142,12 @@ unsafe fn check_with_token(
         return Err(Exc::Interrupted);
     }
     let (tx, rx) = mpsc::channel();
+    let (answer, answers) = mpsc::channel();
+    let mut chk = chk;
+    chk.src.remote = Some(Remote {
+        tx: tx.clone(),
+        rx: answers,
+    });
     let mut job = (chk, d, tx);
     loop {
         let idle = WORKERS.lock().unwrap_or_else(|e| e.into_inner()).pop();
@@ -2157,15 +2164,23 @@ unsafe fn check_with_token(
     }
     loop {
         match rx.recv_timeout(POLL) {
-            Ok(r) => return Ok(r),
-            Err(RecvTimeoutError::Timeout) => {
-                // SAFETY: the contract of the function.
-                if unsafe { is_set(tk) } {
-                    return Err(Exc::Interrupted);
-                }
+            Ok(Msg::Done(r)) => {
+                let (mut chk, d, f) = *r;
+                chk.src.remote = None;
+                return Ok((chk, d, f));
             }
+            Ok(Msg::Load(st, e, n)) => {
+                // SAFETY: the worker thread gives the addresses of the store and of the environment of its checker, and it waits for the answer, so this thread is the only user. The caller gives `ls`.
+                unsafe { k.load(ls, &mut *(st as *mut Store), &mut *(e as *mut Env), n) };
+                let _ = answer.send(());
+            }
+            Err(RecvTimeoutError::Timeout) => {}
             // The thread stopped without a result, because the check panicked. The call stops in the same way.
             Err(RecvTimeoutError::Disconnected) => panic!("the check of the declaration panicked"),
+        }
+        // SAFETY: the contract of the function.
+        if unsafe { is_set(tk) } {
+            return Err(Exc::Interrupted);
         }
     }
 }
@@ -2762,12 +2777,13 @@ mod tests {
             removed: 1,
             rebuilds: 0,
             rechecks: 4,
-            missed: 3,
             recheck_ns: 2_000_000,
+            loads: 3,
+            load_ns: 1_500_000,
         };
         assert_eq!(
             t.report(),
-            "rulean-ffi timing: 3 declarations, declarations 1.0 ms, mirror 4.0 ms (conversion 3.0 ms, 5 converted, 9 reused, 2 replaced, 1 removed, 0 rebuilds), check 7.0 ms (4 rechecks, 3 after a missed lookup, 2.0 ms in the checks that ran again), results 1.0 ms, C++ kernel 20.0 ms, conversion 10.0% of the C++ kernel, 15.0% with the walk, 30.0% with the mirror"
+            "rulean-ffi timing: 3 declarations, declarations 1.0 ms, mirror 4.0 ms (conversion 3.0 ms, 5 converted, 9 reused, 2 replaced, 1 removed, 0 rebuilds), check 7.0 ms (4 rechecks, 2.0 ms in the checks that ran again, 3 lookups of the source, 1.5 ms in the source), results 1.0 ms, C++ kernel 20.0 ms, conversion 10.0% of the C++ kernel, 15.0% with the walk, 30.0% with the mirror"
         );
         let t = Timing { cpp_ns: 0, ..t };
         assert!(!t.report().contains('%'));

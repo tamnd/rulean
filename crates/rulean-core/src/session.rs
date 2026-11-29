@@ -12,6 +12,7 @@
 
 use crate::expr;
 use crate::memo::Memo;
+use crate::source::Source;
 use crate::tc::{Checker, Fault};
 use alloc::vec::Vec;
 use rulean_store::{Expr, ExprId, Literal, Raw, Tier, hash};
@@ -329,7 +330,7 @@ fn value_is_term(tag: u8) -> bool {
     tag != S_SUCCESS
 }
 
-impl Checker {
+impl<S: Source> Checker<S> {
     /// True if `e` can be a key of the session: the session is on, and `e` is a frozen term without free variables. The session is not used with `rulean explain` and with `--confirm all`, because a hit skips the rules and the confirmation.
     #[inline]
     pub(crate) fn sess_key(&self, e: ExprId) -> bool {

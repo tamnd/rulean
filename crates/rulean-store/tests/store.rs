@@ -324,6 +324,24 @@ fn memory_budget_makes_the_store_full() {
 }
 
 #[test]
+fn room_for_stops_before_the_store_is_full() {
+    let mut s = Store::new();
+    let first = s.mk_bvar(0);
+    let start = s.memory().total();
+    s.set_max_bytes(start + (64 << 10));
+    let mut i = 1u32;
+    while s.room_for(first.kind()) && i < 1_000_000 {
+        s.mk_bvar(i);
+        i += 1;
+    }
+    assert!(!s.room_for(first.kind()), "the budget gave no stop");
+    // A caller that asks first does not make the store full.
+    assert!(!s.is_full());
+    s.mk_bvar(i);
+    assert!(s.is_full());
+}
+
+#[test]
 fn probe_stats_count_the_walks() {
     let mut s = Store::new();
     let before = s.probe_stats();

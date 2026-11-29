@@ -324,6 +324,24 @@ fn memory_budget_makes_the_store_full() {
 }
 
 #[test]
+fn frozen_arrays_count_by_length() {
+    // A frozen node adds the bytes of its node and its side record, also when the array grows (spec perf/16.3).
+    let mut s = Store::new();
+    let mut i = 0u32;
+    while i < 5000 {
+        let before = s.memory().exprs;
+        s.mk_bvar(i);
+        assert_eq!(s.memory().exprs - before, 12, "bvar {i}");
+        i += 1;
+    }
+    // The scratch tier counts by capacity, so a growth there adds more than one node.
+    s.set_scratch(true);
+    let before = s.memory().exprs;
+    s.mk_bvar(i);
+    assert!(s.memory().exprs - before > 12);
+}
+
+#[test]
 fn room_for_stops_before_the_store_is_full() {
     let mut s = Store::new();
     let first = s.mk_bvar(0);

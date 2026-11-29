@@ -28,6 +28,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
+use rulean_core::conv::Engine;
 use rulean_core::env::{ConstInfo, ConstKind, Env};
 use rulean_core::expr;
 use rulean_core::source::Source;
@@ -243,6 +244,8 @@ impl Mirror {
         chk.kernel_api = true;
         chk.nat_max = nat_max();
         chk.sess.on = false;
+        // Engine F does the conversion only. Row O6 of spec 05.7.3 has no lemma, so engine F inference does not run in-process (spec perf/06.3).
+        chk.f_infer_on = false;
         Mirror {
             chk,
             origin: BTreeMap::new(),
@@ -370,6 +373,21 @@ static T_IMPORT: AtomicU64 = AtomicU64::new(0);
 static T_CHECK: AtomicU64 = AtomicU64::new(0);
 static T_RESULT: AtomicU64 = AtomicU64::new(0);
 static T_CPP: AtomicU64 = AtomicU64::new(0);
+
+/// The engine of the in-process kernel. It is engine F, which tries engine F first and then engine R for each definitional equality query, as the default of `rulean check`. If the environment variable `RULEAN_ENGINE` is `R`, it is engine R only, for a measurement. The kernel reads the variable one time (spec perf/06.3).
+fn engine() -> Engine {
+    static ENGINE: std::sync::OnceLock<Engine> = std::sync::OnceLock::new();
+    *ENGINE.get_or_init(|| engine_of(std::env::var_os("RULEAN_ENGINE").as_deref()))
+}
+
+/// The engine for the value `v` of `RULEAN_ENGINE`: engine R for `R`, and engine F for each other value and for a variable that is not set.
+pub fn engine_of(v: Option<&std::ffi::OsStr>) -> Engine {
+    if v.is_some_and(|v| v == "R") {
+        Engine::R
+    } else {
+        Engine::F
+    }
+}
 
 /// The bound in bytes of a `Nat` literal of the in-process kernel. The C++ kernel reads `LEAN_NAT_MAX_SIZE` one time when it starts (`read_nat_size_env`), and rulean reads it one time before the first mirror (spec 09.6.4).
 fn nat_max() -> u64 {
@@ -571,6 +589,8 @@ impl<'a> Kernel<'a> {
             m.chk.max_heartbeat = if cap == u64::MAX { 0 } else { cap };
             m.chk.max_rec_depth = max_rec_depth as u64;
             m.chk.diag_on = diag.is_some();
+            // The diagnostics count the unfolds of engine R, so a call with diagnostics uses engine R only (spec perf/06.3).
+            m.chk.engine = if diag.is_some() { Engine::R } else { engine() };
             m.chk.clear_diag();
             // The record clears the flag of `missed`, and the check does not record its lookups.
             let held = m.chk.st.name_count();
@@ -2737,7 +2757,15 @@ fn const_refs(st: &Store, es: &[ExprId], seen: &mut HashSet<Raw>, out: &mut Vec<
 
 #[cfg(test)]
 mod tests {
-    use super::{NAT_MAX_BYTES, Timing, nat_max_size};
+    use super::{Engine, NAT_MAX_BYTES, Timing, engine_of, nat_max_size};
+
+    #[test]
+    fn the_engine_is_f_unless_the_variable_is_r() {
+        assert_eq!(engine_of(None), Engine::F);
+        assert_eq!(engine_of(Some("R".as_ref())), Engine::R);
+        assert_eq!(engine_of(Some("F".as_ref())), Engine::F);
+        assert_eq!(engine_of(Some("r".as_ref())), Engine::F);
+    }
 
     #[test]
     fn the_nat_bound_is_read_as_strtoull_reads_it() {

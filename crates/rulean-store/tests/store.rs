@@ -304,6 +304,8 @@ fn memory_budget_makes_the_store_full() {
     assert!(s.is_full(), "the budget did not stop the store");
     // The store stops before an array grows past the budget, so the measure stays below it.
     assert!(s.memory().total() <= start + (64 << 10));
+    // The store keeps the size of the growth that went over the budget.
+    assert!(s.memory().total() + s.full_need() > start + (64 << 10));
     // The same nodes with no budget fit.
     let mut s = Store::new();
     for j in 0..i {
@@ -317,6 +319,8 @@ fn memory_budget_makes_the_store_full() {
     let big = Nat::from_limbs(vec![u64::MAX; 1024]);
     s.intern_nat(big);
     assert!(s.is_full());
+    // A literal is not the growth of an expression tier.
+    assert_eq!(s.full_need(), 0);
 }
 
 #[test]

@@ -23,7 +23,7 @@ use rulean_store::{Base, Expr, Kind, ProbeStats, Raw, Side, Store};
 
 use crate::exit::Code;
 use crate::limits::{self, Limited};
-use crate::report::{self, Report, SLOWEST};
+use crate::report::{self, MemoryReport, Report, SLOWEST};
 
 /// The stack size of the checker thread. Engine R recurses on the depth of the terms, so the default stack of 2 MiB is too small for real exports.
 pub(crate) const STACK_BYTES: usize = 1 << 30;
@@ -377,6 +377,7 @@ pub(crate) fn check_export(
         check_sequential(o, &mut c, &export.decls, &mut rep);
     }
     rep.session = !o.no_session;
+    rep.memory = memory_report(&c);
     for n in &c.pin_mismatch {
         rep.pin_mismatch.push(name_text(&c, *n));
     }
@@ -400,6 +401,12 @@ fn check_sequential(o: &Options, c: &mut Checker, ds: &[Decl], rep: &mut Report)
         let t0 = Instant::now();
         let fault = c.add_decl(d);
         keep_slowest(&mut times, (micros(t0), i));
+        if fault.is_none() && c.st.is_full() {
+            // The store became full in this declaration, so some handles of its check are wrong and the declaration is not accepted. `finish` gives the error text.
+            rep.code = Code::Resource;
+            rep.failed_decl = Some(name_text(c, d.name()));
+            break;
+        }
         if let Some(f) = fault {
             let n = name_text(c, d.name());
             rep.code = code_of_check(f.kind);
@@ -604,6 +611,24 @@ fn store_full(c: &Checker, rep: &mut Report) {
         limits::NO_LIMIT => "the store is full".to_owned(),
         b => format!("the store is full or {}", memory_text(b)),
     });
+}
+
+/// The memory of the main checker at the end of a run.
+fn memory_report(c: &Checker) -> MemoryReport {
+    let m = c.st.memory();
+    MemoryReport {
+        budget: c.max_memory(),
+        checker: c.memory(),
+        exprs: m.exprs,
+        names: m.names,
+        strings: m.strings,
+        levels: m.levels,
+        nats: m.nats,
+        tables: m.tables,
+        scratch: c.st.scratch_bytes(),
+        others: c.mem_others,
+        full_need: c.st.full_need(),
+    }
 }
 
 /// The text of a run that is above the memory budget.
@@ -1270,7 +1295,12 @@ mod tests {
             max_memory: Some(64 << 20),
             ..Options::default()
         };
-        assert_eq!(run_on(&text, &o).code, Code::Accept);
+        let r = run_on(&text, &o);
+        assert_eq!(r.code, Code::Accept);
+        // The report gives the memory of the checker and the budget.
+        assert_eq!(r.memory.budget, 64 << 20);
+        assert!(r.memory.checker >= r.memory.exprs + r.memory.tables);
+        assert_eq!(r.memory.full_need, 0);
     }
 
     #[test]

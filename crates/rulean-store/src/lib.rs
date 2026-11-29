@@ -119,6 +119,8 @@ pub struct Store<B: Base = NoBase> {
     pub(crate) scratch: expr::Nodes,
     pub(crate) use_scratch: bool,
     pub(crate) full: bool,
+    // The bytes of the growth that made the store full, or 0 (see `full_need`).
+    pub(crate) full_need: usize,
     // The front cache of `mk_app` (see `expr::AppMemo`).
     pub(crate) app_memo: expr::AppMemo,
     // The bytes of the limbs of the large natural number literals.
@@ -168,6 +170,7 @@ impl Store {
             scratch: expr::Nodes::new(true),
             use_scratch: false,
             full: self.full,
+            full_need: self.full_need,
             app_memo: expr::AppMemo::new(),
             nat_heap: self.nat_heap,
             max_bytes: self.max_bytes,
@@ -217,6 +220,7 @@ impl<B: Base> Store<B> {
             scratch: expr::Nodes::new(true),
             use_scratch: false,
             full: b.full,
+            full_need: b.full_need,
             app_memo: expr::AppMemo::new(),
             nat_heap: b.nat_heap,
             max_bytes: b.max_bytes,
@@ -253,6 +257,7 @@ impl<B: Base> Store<B> {
             scratch: expr::Nodes::new(true),
             use_scratch: false,
             full: false,
+            full_need: 0,
             app_memo: expr::AppMemo::new(),
             nat_heap: 0,
             max_bytes: usize::MAX,
@@ -269,6 +274,11 @@ impl<B: Base> Store<B> {
     /// True if an array of the store was full. Then some handles are wrong, and the driver must decline (see the crate documentation).
     pub fn is_full(&self) -> bool {
         self.full
+    }
+
+    /// The bytes that the growth of an expression array or table would add when the store became full because of its budget. The value is 0 if the store is not full, or if the cause was not the growth of an expression tier. A report gives it, so a resource failure shows the size of the step that went over the budget.
+    pub fn full_need(&self) -> usize {
+        self.full_need
     }
 
     /// The calls of `intern_expr` since the store was made, with the calls that find the node. This is a part of the work count of the report (spec 08.7.4).
@@ -294,6 +304,11 @@ impl<B: Base> Store<B> {
     /// True if the store would use more than its budget after `extra` more bytes. With no budget, this is always false. The cost is a few additions, so a caller can use it at each growth of an array. A reader uses it for its own tables, which are not in the store (spec 05.11.1).
     pub fn over_budget(&self, extra: usize) -> bool {
         self.max_bytes != usize::MAX && self.memory().total().saturating_add(extra) > self.max_bytes
+    }
+
+    /// The bytes of the arrays and the table of the scratch tier of the expressions. `memory` counts them in its parts `exprs` and `tables`.
+    pub fn scratch_bytes(&self) -> usize {
+        self.scratch.bytes() + self.scratch.table.bytes()
     }
 
     /// The number of bytes that the arrays and tables of the store use, without the allocator overhead. This is the measure of spec 04.9.

@@ -88,6 +88,23 @@
         "promoted": { "type": "integer", "minimum": 0, "description": "The scratch nodes that were copied into the frozen tier." }
       }
     },
+    "memory": {
+      "type": "object",
+      "description": "The memory of the main checker at the end of the run, in bytes. The values are estimates from the capacities of the arrays (spec 05.11.1), so they can be more than the resident memory.",
+      "properties": {
+        "budget": { "type": ["integer", "null"], "minimum": 0, "description": "The budget of `--max-memory`, or null if there is no budget." },
+        "checker": { "type": "integer", "minimum": 0, "description": "The estimate of the checker, with the store." },
+        "exprs": { "type": "integer", "minimum": 0, "description": "The expression arrays of the store." },
+        "names": { "type": "integer", "minimum": 0, "description": "The names of the store." },
+        "strings": { "type": "integer", "minimum": 0, "description": "The strings of the store." },
+        "levels": { "type": "integer", "minimum": 0, "description": "The levels and the level lists of the store." },
+        "nats": { "type": "integer", "minimum": 0, "description": "The natural number literals of the store." },
+        "tables": { "type": "integer", "minimum": 0, "description": "The interning tables of the store." },
+        "scratch": { "type": "integer", "minimum": 0, "description": "The scratch tier of the expressions. This value is also in exprs and tables." },
+        "others": { "type": "integer", "minimum": 0, "description": "The decoded declarations of the input." },
+        "full_need": { "type": "integer", "minimum": 0, "description": "The bytes of the growth that made the store full, or 0." }
+      }
+    },
     "slowest": {
       "type": "array",
       "description": "The slowest declarations of a sequential run, the slowest first, at most 10. The list is empty with `--threads` above 1. The times are wall times, so they change from run to run.",

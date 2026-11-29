@@ -1,0 +1,186 @@
+//! Reduction of engine V (spec perf/19.7).
+//!
+//! `v_whnf_core(v)` does the steps that need no delta: the force of a `Susp` node, the unfold of a `let` local at the head, and the projection of a constructor application. Beta is done by `v_apply`, so a value never has a lambda at the head of a spine. `v_whnf(v)` also does delta. Each result goes into the memo slot of the value.
+//!
+//! This step has no iota, no quotient rules and no `Nat` or `String` extensions. A value that needs them stays stuck, the equality of engine V then gives false, and engine R checks the declaration.
+
+use rulean_store::Base;
+
+use crate::source::Source;
+use crate::tc::Checker;
+use crate::vvalue::{Slot, VEnv, VHead, VId, VNode, VSpine, VSub};
+
+impl<S: Source<B>, B: Base> Checker<S, B> {
+    /// `f` applied to each argument of the spine `sp`, the first argument first.
+    pub(crate) fn v_apply_spine(&mut self, f: VId, sp: VSpine) -> VId {
+        let b = self.vs.stk.len();
+        let n = self.vs.a.spine_push_args(sp, &mut self.vs.stk);
+        let mut r = f;
+        let mut i = 0;
+        while i < n && !self.vs.bad {
+            let a = self.vs.stk[b + i];
+            r = self.v_apply(r, a);
+            i += 1;
+        }
+        self.vs.stk.truncate(b);
+        r
+    }
+
+    /// The weak head normal form of `v` without delta.
+    pub fn v_whnf_core(&mut self, v: VId) -> VId {
+        let v = self.v_force(v);
+        if self.vs.bad {
+            return VId::NONE;
+        }
+        let m = self.vs.a.memo(v, Slot::WhnfCore);
+        if m != VId::NONE {
+            return m;
+        }
+        let mut w = v;
+        let mut going = true;
+        while going && !self.vs.bad {
+            let step = self.v_core_step(w);
+            if step == VId::NONE {
+                going = false;
+            } else {
+                w = self.v_force(step);
+            }
+        }
+        if self.vs.bad {
+            return VId::NONE;
+        }
+        self.vs.a.set_memo(v, Slot::WhnfCore, w);
+        w
+    }
+
+    /// One step of `v_whnf_core`, or `VId::NONE` if `v` is in weak head normal form without delta.
+    fn v_core_step(&mut self, v: VId) -> VId {
+        match self.vs.a.node(v) {
+            VNode::Neu(VHead::Local(_, _, val), sp) => {
+                if val == VId::NONE {
+                    VId::NONE
+                } else {
+                    self.v_apply_spine(val, sp)
+                }
+            }
+            VNode::Neu(VHead::Proj(_, i, w), sp) => {
+                let ww = self.v_whnf_core(w);
+                self.v_proj_step(i, ww, sp)
+            }
+            _ => VId::NONE,
+        }
+    }
+
+    /// The field `i` of the structure value `w` applied to `sp`, or `VId::NONE` if `w` is not a constructor application.
+    fn v_proj_step(&mut self, i: u32, w: VId, sp: VSpine) -> VId {
+        if self.vs.bad {
+            return VId::NONE;
+        }
+        let f = match self.vs.a.node(w) {
+            VNode::Neu(VHead::Const(c, _), csp) => self.v_ctor_field(c, csp, i),
+            _ => VId::NONE,
+        };
+        if f == VId::NONE {
+            return VId::NONE;
+        }
+        self.v_apply_spine(f, sp)
+    }
+
+    /// The unfold of the constant at the head of `v`, or `VId::NONE` if the head is not a definition or a theorem with the right number of levels.
+    pub(crate) fn v_unfold(&mut self, v: VId) -> VId {
+        let (c, ls, sp) = match self.vs.a.node(v) {
+            VNode::Neu(VHead::Const(c, ls), sp) => (c, ls, sp),
+            _ => return VId::NONE,
+        };
+        let body = self.v_delta_body(c, ls);
+        if body == VId::NONE {
+            return VId::NONE;
+        }
+        self.v_apply_spine(body, sp)
+    }
+
+    /// The value of the body of the definition or theorem `c` with the levels `ls`, or `VId::NONE`.
+    pub(crate) fn v_delta_body(
+        &mut self,
+        c: rulean_store::NameId,
+        ls: rulean_store::LevelListId,
+    ) -> VId {
+        let s = self.env.find(c);
+        if s == 0 {
+            return VId::NONE;
+        }
+        let info = self.env.at(s);
+        let value = match info.value() {
+            Some(x) => x,
+            None => return VId::NONE,
+        };
+        let np = info.lparams.len();
+        if self.st.level_list_items(ls).len() != np {
+            return VId::NONE;
+        }
+        let sub = self.v_sub_of(c, ls, np);
+        self.v_eval(value, VEnv::NIL, sub)
+    }
+
+    /// The substitution of the levels `ls` for the `np` level parameters of `c`.
+    pub(crate) fn v_sub_of(
+        &mut self,
+        c: rulean_store::NameId,
+        ls: rulean_store::LevelListId,
+        np: usize,
+    ) -> VSub {
+        if np == 0 {
+            VSub::ID
+        } else {
+            self.vs.a.mk_sub(c, ls)
+        }
+    }
+
+    /// The weak head normal form of `v`.
+    pub fn v_whnf(&mut self, v: VId) -> VId {
+        let v = self.v_force(v);
+        if self.vs.bad {
+            return VId::NONE;
+        }
+        let m = self.vs.a.memo(v, Slot::Whnf);
+        if m != VId::NONE {
+            return m;
+        }
+        let mut w = self.v_whnf_core(v);
+        let mut going = true;
+        while going && !self.vs.bad {
+            going = self.v_delta_step(&mut w);
+        }
+        if self.vs.bad {
+            return VId::NONE;
+        }
+        self.vs.a.set_memo(v, Slot::Whnf, w);
+        w
+    }
+
+    /// One delta step of `v_whnf` on `w`, or the projection of a structure that reduces with delta. False if no step applies.
+    fn v_delta_step(&mut self, w: &mut VId) -> bool {
+        let u = self.v_unfold(*w);
+        if u != VId::NONE {
+            *w = self.v_whnf_core(u);
+            return true;
+        }
+        let p = self.v_proj_whnf(*w);
+        if p == VId::NONE {
+            return false;
+        }
+        *w = self.v_whnf_core(p);
+        true
+    }
+
+    /// A stuck projection whose structure reduces to a constructor application with delta: the field applied to the spine. Else `VId::NONE`.
+    fn v_proj_whnf(&mut self, v: VId) -> VId {
+        match self.vs.a.node(v) {
+            VNode::Neu(VHead::Proj(_, i, w), sp) => {
+                let ww = self.v_whnf(w);
+                self.v_proj_step(i, ww, sp)
+            }
+            _ => VId::NONE,
+        }
+    }
+}

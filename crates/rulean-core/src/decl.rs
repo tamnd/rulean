@@ -95,6 +95,17 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         if self.bad() {
             return;
         }
+        if self.v_on && self.v_check_type(ty) {
+            if !self.confirm_all {
+                return;
+            }
+            let sort = self.check(ty);
+            self.ensure_sort(sort, ty);
+            if self.bad() {
+                self.vs.stats.disagree += 1;
+            }
+            return;
+        }
         let f = self.f_check_type(ty);
         if f && !self.confirm_all {
             return;
@@ -110,6 +121,16 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
     fn check_value(&mut self, value: ExprId, ty: ExprId) {
         self.check_no_fvar(value);
         if self.bad() {
+            return;
+        }
+        if self.v_on && self.v_check_value(value, ty) {
+            if !self.confirm_all {
+                return;
+            }
+            self.check_value_r(value, ty);
+            if self.bad() {
+                self.vs.stats.disagree += 1;
+            }
             return;
         }
         let f = self.f_check_value(value, ty);

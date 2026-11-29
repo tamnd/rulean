@@ -20,6 +20,8 @@ use crate::vvalue::{Slot, VArena, VClo, VEnv, VHead, VId, VNode, VSub};
 
 /// The log2 of the number of entries of the eval memo.
 const EVAL_BITS: u32 = 20;
+/// The log2 of the number of entries of the equality cache.
+const EQ_BITS: u32 = 18;
 /// The log2 of the number of entries of the mask table.
 const MASK_BITS: u32 = 16;
 /// The log2 of the number of entries of the level memo.
@@ -44,6 +46,35 @@ pub struct VStats {
     pub skipped_args: u64,
     /// The resets of the arena.
     pub resets: u64,
+    /// The calls of `v_infer` on a term that is not an atom, and the hits of the infer memo.
+    pub infers: u64,
+    pub infer_hits: u64,
+    /// The calls of `v_eq` on two different values, and the hits of the equality cache.
+    pub eqs: u64,
+    pub eq_hits: u64,
+    /// The declaration checks that engine V accepted, and the checks that it gave to engine R.
+    pub accepted: u64,
+    pub declined: u64,
+    /// The accepts of engine V that engine R rejected with `--confirm all`.
+    pub disagree: u64,
+}
+
+impl VStats {
+    /// Adds the counts of `b`.
+    pub fn add(&mut self, b: &VStats) {
+        self.evals += b.evals;
+        self.eval_hits += b.eval_hits;
+        self.mask_walks += b.mask_walks;
+        self.skipped_args += b.skipped_args;
+        self.resets += b.resets;
+        self.infers += b.infers;
+        self.infer_hits += b.infer_hits;
+        self.eqs += b.eqs;
+        self.eq_hits += b.eq_hits;
+        self.accepted += b.accepted;
+        self.declined += b.declined;
+        self.disagree += b.disagree;
+    }
 }
 
 /// The state of engine V of one checker: the arena, the memos and the scratch stack.
@@ -61,11 +92,25 @@ pub struct VState {
     /// The level memo, at the key (tag, level or list, substitution). A tag of 1 is a level and a tag of 2 is a level list. An entry is free if its key is 0.
     lvl_k: Vec<u64>,
     lvl_v: Vec<u32>,
+    /// The infer memo, at the same key as the eval memo. `it_c` is 0 for a result of the infer mode, and the check key (`v_check_key`) for a result of the check mode. An entry is free if its value is `u32::MAX`.
+    pub(crate) it_t: Vec<Raw>,
+    pub(crate) it_e: Vec<u32>,
+    pub(crate) it_s: Vec<u32>,
+    pub(crate) it_v: Vec<u32>,
+    pub(crate) it_c: Vec<u32>,
+    /// The equality cache, at the key (smaller handle, larger handle). `eq_r` is 1 for equal, 2 for not proved equal, and 0 for a free entry.
+    pub(crate) eq_a: Vec<u32>,
+    pub(crate) eq_b: Vec<u32>,
+    pub(crate) eq_r: Vec<u8>,
     /// A stack of values. A function that pushes values removes them before it returns.
     pub(crate) stk: Vec<VId>,
     /// True after engine V stopped. Each function then returns at once.
     pub bad: bool,
     pub(crate) depth: u32,
+    /// The largest cut of the environment that a worker used since the last reset (`sched`).
+    pub(crate) cut_hi: u32,
+    /// The length of the environment at the last check. A shorter environment resets the state.
+    pub(crate) env_len: usize,
     pub stats: VStats,
 }
 
@@ -98,6 +143,31 @@ impl VState {
             self.memo_v.push(u32::MAX);
             i += 1;
         }
+        self.it_t = Vec::with_capacity(n);
+        self.it_e = Vec::with_capacity(n);
+        self.it_s = Vec::with_capacity(n);
+        self.it_v = Vec::with_capacity(n);
+        self.it_c = Vec::with_capacity(n);
+        i = 0;
+        while i < n {
+            self.it_t.push(0);
+            self.it_e.push(0);
+            self.it_s.push(0);
+            self.it_v.push(u32::MAX);
+            self.it_c.push(0);
+            i += 1;
+        }
+        let q = 1usize << EQ_BITS;
+        self.eq_a = Vec::with_capacity(q);
+        self.eq_b = Vec::with_capacity(q);
+        self.eq_r = Vec::with_capacity(q);
+        i = 0;
+        while i < q {
+            self.eq_a.push(0);
+            self.eq_b.push(0);
+            self.eq_r.push(0);
+            i += 1;
+        }
         let m = 1usize << MASK_BITS;
         self.mask_k = Vec::with_capacity(m);
         self.mask_v = Vec::with_capacity(m);
@@ -124,11 +194,19 @@ impl VState {
         let mut i = 0;
         while i < self.memo_v.len() {
             self.memo_v[i] = u32::MAX;
+            self.it_v[i] = u32::MAX;
+            i += 1;
+        }
+        i = 0;
+        while i < self.eq_r.len() {
+            self.eq_r[i] = 0;
             i += 1;
         }
         self.stk.truncate(0);
         self.bad = false;
         self.depth = 0;
+        self.cut_hi = 0;
+        self.env_len = 0;
         self.stats.resets += 1;
     }
 
@@ -136,14 +214,20 @@ impl VState {
     pub fn bytes(&self) -> usize {
         self.a.bytes()
             + self.memo_v.capacity() * (core::mem::size_of::<Raw>() + 12)
+            + self.it_v.capacity() * (core::mem::size_of::<Raw>() + 16)
+            + self.eq_r.capacity() * 9
             + self.mask_k.capacity() * (core::mem::size_of::<Raw>() + 8)
             + self.lvl_k.capacity() * 12
     }
 }
 
-fn eval_slot(e: ExprId, env: VEnv, sub: VSub) -> usize {
+pub(crate) fn eval_slot(e: ExprId, env: VEnv, sub: VSub) -> usize {
     let h = hash::mix_raw(hash::mix(hash::mix(0x61, env.0), sub.0), e.0);
     (hash::finish(h) >> (32 - EVAL_BITS)) as usize
+}
+
+pub(crate) fn eq_slot(a: VId, b: VId) -> usize {
+    (hash::finish(hash::mix(hash::mix(0x64, a.0), b.0)) >> (32 - EQ_BITS)) as usize
 }
 
 fn mask_slot(e: ExprId) -> usize {
@@ -320,7 +404,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
     }
 
     /// The value of an argument, a `let` value or a domain. A term that is not an atom becomes a `Susp` node.
-    fn v_eval_arg(&mut self, e: ExprId, env: VEnv, sub: VSub) -> VId {
+    pub(crate) fn v_eval_arg(&mut self, e: ExprId, env: VEnv, sub: VSub) -> VId {
         if is_atom(e.kind()) {
             return self.v_eval(e, env, sub);
         }

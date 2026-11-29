@@ -4,6 +4,7 @@
 
 use rulean_core::conv::{Engine, FStats};
 use rulean_core::session::SessionStats;
+use rulean_core::veval::VStats;
 
 use crate::exit::Code;
 
@@ -33,6 +34,8 @@ pub struct Report {
     pub engine: Engine,
     pub confirm_all: bool,
     pub f_stats: FStats,
+    /// The counts of engine V (`--engine V`).
+    pub v_stats: VStats,
     /// True if the session was on (spec 08.4).
     pub session: bool,
     /// The counts of the session.
@@ -180,6 +183,11 @@ pub fn json(r: &Report) -> String {
         f.c_eta,
         f.infer,
         f.infer_ok
+    ));
+    let v = &r.v_stats;
+    s.push_str(&format!(
+        "  \"engine_v\": {{ \"accepted\": {}, \"declined\": {}, \"disagree\": {}, \"evals\": {}, \"eval_hits\": {}, \"infers\": {}, \"infer_hits\": {}, \"eqs\": {}, \"eq_hits\": {}, \"resets\": {} }},\n",
+        v.accepted, v.declined, v.disagree, v.evals, v.eval_hits, v.infers, v.infer_hits, v.eqs, v.eq_hits, v.resets
     ));
     let t = &r.s_stats;
     s.push_str(&format!(

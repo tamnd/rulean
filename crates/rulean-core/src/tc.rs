@@ -383,6 +383,8 @@ pub struct Checker<S: Source<B> = NoSource, B: Base = NoBase> {
     pub(crate) fi: FInfer,
     /// The state of engine V (spec perf/19). Its tables are made at the first use.
     pub vs: VState,
+    /// `--engine V`: engine V tries each type check and value check of a declaration first (spec perf/19). The default is false.
+    pub v_on: bool,
     /// The number of binders that `quote` of engine F has opened. Their free variables are not in the local context.
     pub(crate) f_under: u32,
     /// The read-backs of one top-level `quote`, at key (value, `base` and `k`). It is cleared at the start of each top-level `quote`, because a release of the arena between two calls can give an old value id to a new value.
@@ -551,6 +553,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             pstack: Vec::new(),
             fi: FInfer::new(),
             vs: VState::new(),
+            v_on: false,
             f_under: 0,
             c_quote: Lossy::new(),
             q_depth: 0,

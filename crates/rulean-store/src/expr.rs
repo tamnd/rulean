@@ -713,6 +713,13 @@ impl<B: Base> Store<B> {
         match r {
             Some(id) => id,
             None => {
+                if !self.full {
+                    self.full_need = if self.use_scratch {
+                        self.scratch.growth(node.kind())
+                    } else {
+                        self.exprs.growth(node.kind())
+                    };
+                }
                 self.full = true;
                 ExprId::new(Tier::Frozen, node.kind(), 0)
             }

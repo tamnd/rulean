@@ -46,5 +46,6 @@ pub mod source;
 pub mod tc;
 pub mod trace;
 pub mod value;
+pub mod veval;
 pub mod vvalue;
 pub mod whnf;

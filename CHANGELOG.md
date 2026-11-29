@@ -4,6 +4,25 @@ All changes that a user can see are in this file. The format follows Keep a Chan
 
 ## [Unreleased]
 
+## [0.8.15] - 2026-11-29
+
+### Added
+
+- The report has the object `memory`. It gives the budget of `--max-memory`, the estimate of the checker, the parts of the store and the bytes of the growth that made the store full (#290).
+
+### Changed
+
+- The memory measure of the store counts the frozen tier arrays by their lengths and the other arrays by their capacities (spec perf/16). The frozen tier never shrinks, so the tail of such an array past its length is not resident. Before this change, one growth of a frozen array added 3072 MiB to the estimate, and the Mathlib check stopped with a full store. On the std export, the measure goes from 912 MiB to 827 MiB, and the resident memory is 770 MiB (#292).
+- The session does not copy a term into the frozen tier if the copy makes the store go over its budget (#291).
+
+### Fixed
+
+- A sequential check stops with the resource failure and gives the declaration when the store becomes full during the check of that declaration (#290).
+
+### Documentation
+
+- The spec has the new section perf/16, and spec 05.11.1 gives the new measure (#292).
+
 ## [0.8.14] - 2026-11-29
 
 ### Added
@@ -573,7 +592,8 @@ All changes that a user can see are in this file. The format follows Keep a Chan
 - `cargo xtask subset` checks that the core crates stay in the Aeneas subset of spec 10.6. `cargo xtask all` runs it.
 - The core crates declare `#![forbid(unsafe_code)]`.
 
-[Unreleased]: https://github.com/tamnd/rulean/compare/v0.8.14...HEAD
+[Unreleased]: https://github.com/tamnd/rulean/compare/v0.8.15...HEAD
+[0.8.15]: https://github.com/tamnd/rulean/compare/v0.8.14...v0.8.15
 [0.8.14]: https://github.com/tamnd/rulean/compare/v0.8.13...v0.8.14
 [0.8.13]: https://github.com/tamnd/rulean/compare/v0.8.12...v0.8.13
 [0.8.12]: https://github.com/tamnd/rulean/compare/v0.8.11...v0.8.12

@@ -1,0 +1,563 @@
+//! Evaluation of engine V (spec perf/19.4 and 19.5).
+//!
+//! `v_eval(term, env, sub)` gives the value of a stored term in an environment of values, with the level substitution `sub`. It does beta and zeta. Delta is not done here, so a constant is a neutral value. The memo at (term, env, sub) is a direct-mapped table, so a lookup has no walk, and a new entry can take the place of an old entry.
+//!
+//! A closure keeps only the entries of its environment that its body reads (spec perf/19.5). The entries that the body does not read become holes, and the environment ends after the last entry that the body reads. So two closures that read the same values have the same environment, and the eval memo finds the same entries for them.
+//!
+//! An argument of an application, the value of a `let` and the domain of a binder are `Susp` nodes if they are not atoms. `v_force` evaluates a `Susp` node at its first read and keeps the value in its memo slot. An argument of a lambda whose body does not read its variable is a hole, and it is not evaluated.
+//!
+//! Engine V does not give a fault. When it finds a case that it does not handle, it sets `bad`, each function then returns at once, and the caller lets engine R check the declaration.
+
+use alloc::vec::Vec;
+use rulean_store::hash;
+use rulean_store::{Base, Expr, ExprId, Kind, LevelId, LevelListId, Raw};
+
+use crate::env::ConstKind;
+use crate::level;
+use crate::source::Source;
+use crate::tc::Checker;
+use crate::vvalue::{Slot, VArena, VClo, VEnv, VHead, VId, VNode, VSub};
+
+/// The log2 of the number of entries of the eval memo.
+const EVAL_BITS: u32 = 20;
+/// The log2 of the number of entries of the mask table.
+const MASK_BITS: u32 = 16;
+/// The log2 of the number of entries of the level memo.
+const LEVEL_BITS: u32 = 14;
+/// The largest number of nodes that one walk of `mask_walk` reads. A larger walk gives the full mask, which is always correct.
+const MASK_WALK: u32 = 4096;
+/// The largest recursion depth of engine V. A deeper term makes engine V stop, and engine R checks the declaration.
+pub const V_MAX_DEPTH: u32 = 2048;
+/// The mask with all 64 bits.
+const FULL: u64 = u64::MAX;
+
+/// The counts of engine V since the checker was made.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VStats {
+    /// The calls of `v_eval` on a term that is not an atom.
+    pub evals: u64,
+    /// The hits of the eval memo.
+    pub eval_hits: u64,
+    /// The walks of `mask_walk` after a miss of the mask table.
+    pub mask_walks: u64,
+    /// The arguments that were holes because the body does not read them.
+    pub skipped_args: u64,
+    /// The resets of the arena.
+    pub resets: u64,
+}
+
+/// The state of engine V of one checker: the arena, the memos and the scratch stack.
+#[derive(Clone, Debug, Default)]
+pub struct VState {
+    pub a: VArena,
+    /// The eval memo. An entry is free if its value is `u32::MAX`.
+    memo_t: Vec<Raw>,
+    memo_e: Vec<u32>,
+    memo_s: Vec<u32>,
+    memo_v: Vec<u32>,
+    /// The masks of the terms, at the key of the term. An entry is free if its key is `Raw::MAX`.
+    mask_k: Vec<Raw>,
+    mask_v: Vec<u64>,
+    /// The level memo, at the key (tag, level or list, substitution). A tag of 1 is a level and a tag of 2 is a level list. An entry is free if its key is 0.
+    lvl_k: Vec<u64>,
+    lvl_v: Vec<u32>,
+    /// A stack of values. A function that pushes values removes them before it returns.
+    pub(crate) stk: Vec<VId>,
+    /// True after engine V stopped. Each function then returns at once.
+    pub bad: bool,
+    pub(crate) depth: u32,
+    pub stats: VStats,
+}
+
+impl VState {
+    /// A state with no tables. `v_ready` makes the tables at the first use, so a checker that does not use engine V does not pay for them.
+    pub fn new() -> VState {
+        VState::default()
+    }
+
+    /// True if the tables are made.
+    fn ready(&self) -> bool {
+        !self.memo_v.is_empty()
+    }
+
+    /// Makes the tables if they are not made yet.
+    pub fn make_ready(&mut self) {
+        if self.ready() {
+            return;
+        }
+        let n = 1usize << EVAL_BITS;
+        self.memo_t = Vec::with_capacity(n);
+        self.memo_e = Vec::with_capacity(n);
+        self.memo_s = Vec::with_capacity(n);
+        self.memo_v = Vec::with_capacity(n);
+        let mut i = 0;
+        while i < n {
+            self.memo_t.push(0);
+            self.memo_e.push(0);
+            self.memo_s.push(0);
+            self.memo_v.push(u32::MAX);
+            i += 1;
+        }
+        let m = 1usize << MASK_BITS;
+        self.mask_k = Vec::with_capacity(m);
+        self.mask_v = Vec::with_capacity(m);
+        i = 0;
+        while i < m {
+            self.mask_k.push(Raw::MAX);
+            self.mask_v.push(0);
+            i += 1;
+        }
+        let l = 1usize << LEVEL_BITS;
+        self.lvl_k = Vec::with_capacity(l);
+        self.lvl_v = Vec::with_capacity(l);
+        i = 0;
+        while i < l {
+            self.lvl_k.push(0);
+            self.lvl_v.push(0);
+            i += 1;
+        }
+    }
+
+    /// Removes all values and the memo entries that refer to values. The masks and the levels do not refer to values, so they stay.
+    pub fn reset(&mut self) {
+        self.a.reset();
+        let mut i = 0;
+        while i < self.memo_v.len() {
+            self.memo_v[i] = u32::MAX;
+            i += 1;
+        }
+        self.stk.truncate(0);
+        self.bad = false;
+        self.depth = 0;
+        self.stats.resets += 1;
+    }
+
+    /// The bytes of the arena and the tables.
+    pub fn bytes(&self) -> usize {
+        self.a.bytes()
+            + self.memo_v.capacity() * (core::mem::size_of::<Raw>() + 12)
+            + self.mask_k.capacity() * (core::mem::size_of::<Raw>() + 8)
+            + self.lvl_k.capacity() * 12
+    }
+}
+
+fn eval_slot(e: ExprId, env: VEnv, sub: VSub) -> usize {
+    let h = hash::mix_raw(hash::mix(hash::mix(0x61, env.0), sub.0), e.0);
+    (hash::finish(h) >> (32 - EVAL_BITS)) as usize
+}
+
+fn mask_slot(e: ExprId) -> usize {
+    (hash::finish(hash::mix_raw(0x62, e.0)) >> (32 - MASK_BITS)) as usize
+}
+
+fn level_slot(k: u64) -> usize {
+    (hash::finish(hash::word64(0x63, k)) >> (32 - LEVEL_BITS)) as usize
+}
+
+/// True for a term that `v_eval` evaluates without the memo.
+fn is_atom(k: Kind) -> bool {
+    matches!(k, Kind::BVar | Kind::Sort | Kind::Const | Kind::Lit)
+}
+
+/// The mask of the indices below `n`.
+fn low_bits(n: u32) -> u64 {
+    if n >= 64 { FULL } else { (1u64 << n) - 1 }
+}
+
+impl<S: Source<B>, B: Base> Checker<S, B> {
+    /// Stops engine V. Engine R then checks the declaration.
+    pub(crate) fn v_stop(&mut self) -> VId {
+        self.vs.bad = true;
+        VId::NONE
+    }
+
+    /// The node of `v` after `v_force`.
+    pub fn v_node(&mut self, v: VId) -> VNode {
+        let w = self.v_force(v);
+        if self.vs.bad {
+            return VNode::Hole;
+        }
+        self.vs.a.node(w)
+    }
+
+    /// `v`, with a `Susp` node evaluated. The result is never a `Susp` node.
+    pub fn v_force(&mut self, v: VId) -> VId {
+        let mut w = v;
+        let mut going = !self.vs.bad;
+        while going {
+            match self.vs.a.node(w) {
+                VNode::Susp(e, env, sub) => {
+                    let m = self.vs.a.memo(w, Slot::Force);
+                    let x = if m != VId::NONE {
+                        m
+                    } else {
+                        let x = self.v_eval(e, env, sub);
+                        if !self.vs.bad {
+                            self.vs.a.set_memo(w, Slot::Force, x);
+                        }
+                        x
+                    };
+                    w = x;
+                    going = !self.vs.bad;
+                }
+                _ => going = false,
+            }
+        }
+        if self.vs.bad { VId::NONE } else { w }
+    }
+
+    /// The value of the closed term `e`. Engine V must be ready (`VState::make_ready`).
+    pub fn v_eval_closed(&mut self, e: ExprId) -> VId {
+        self.vs.make_ready();
+        self.v_eval(e, VEnv::NIL, VSub::ID)
+    }
+
+    /// `eval(e, env, sub)` (spec perf/19.4).
+    pub fn v_eval(&mut self, e: ExprId, env: VEnv, sub: VSub) -> VId {
+        if self.vs.bad {
+            return VId::NONE;
+        }
+        // An atom reads no memo.
+        if is_atom(e.kind()) {
+            return self.v_eval_node(e, env, sub);
+        }
+        if self.vs.depth >= V_MAX_DEPTH {
+            return self.v_stop();
+        }
+        // A closed term does not read its environment, so it has one memo entry.
+        let env = if self.st.is_closed(e) { VEnv::NIL } else { env };
+        let slot = eval_slot(e, env, sub);
+        if self.vs.memo_v[slot] != u32::MAX
+            && self.vs.memo_t[slot] == e.0
+            && self.vs.memo_e[slot] == env.0
+            && self.vs.memo_s[slot] == sub.0
+        {
+            self.vs.stats.eval_hits += 1;
+            return VId(self.vs.memo_v[slot]);
+        }
+        self.vs.stats.evals += 1;
+        self.vs.depth += 1;
+        let r = self.v_eval_node(e, env, sub);
+        self.vs.depth -= 1;
+        if !self.vs.bad {
+            self.vs.memo_t[slot] = e.0;
+            self.vs.memo_e[slot] = env.0;
+            self.vs.memo_s[slot] = sub.0;
+            self.vs.memo_v[slot] = r.0;
+        }
+        r
+    }
+
+    fn v_eval_node(&mut self, e: ExprId, env: VEnv, sub: VSub) -> VId {
+        match self.st.node(e) {
+            Expr::BVar(i) => {
+                let v = self.vs.a.env_get(env, i);
+                if v == VId::NONE {
+                    return self.v_stop();
+                }
+                match self.vs.a.node(v) {
+                    VNode::Hole => self.v_stop(),
+                    _ => v,
+                }
+            }
+            Expr::Sort(l) => {
+                let l = self.v_level(l, sub);
+                self.vs.a.mk(VNode::Sort(l))
+            }
+            Expr::Const(n, ls) => {
+                let ls = self.v_levels(ls, sub);
+                self.vs
+                    .a
+                    .mk(VNode::Neu(VHead::Const(n, ls), crate::vvalue::VSpine::NIL))
+            }
+            Expr::App(f, a) => {
+                let vf = self.v_eval(f, env, sub);
+                let va = if self.v_reads_arg(vf) {
+                    self.v_eval_arg(a, env, sub)
+                } else {
+                    self.vs.stats.skipped_args += 1;
+                    self.vs.a.hole()
+                };
+                self.v_apply(vf, va)
+            }
+            Expr::Lam(b) => {
+                let d = self.v_eval_arg(b.dom, env, sub);
+                let clo = self.v_closure(b.body, env, sub);
+                self.vs.a.mk(VNode::Lam(d, clo))
+            }
+            Expr::Pi(b) => {
+                let d = self.v_eval_arg(b.dom, env, sub);
+                let clo = self.v_closure(b.body, env, sub);
+                self.vs.a.mk(VNode::Pi(d, clo))
+            }
+            Expr::Let(l) => {
+                let v = if self.v_mask(l.body) & 1 != 0 {
+                    self.v_eval_arg(l.value, env, sub)
+                } else {
+                    self.vs.a.hole()
+                };
+                let env2 = self.vs.a.push_env(env, v);
+                self.v_eval(l.body, env2, sub)
+            }
+            Expr::Lit(l) => self.vs.a.mk(VNode::Lit(l)),
+            Expr::Proj(p) => {
+                let v = self.v_eval(p.expr, env, sub);
+                self.v_proj(p.struct_name, p.index, v)
+            }
+            Expr::FVar(..) => self.v_stop(),
+        }
+    }
+
+    /// True if `apply(f, a)` can read `a`: `f` is not a lambda whose body does not read its variable.
+    fn v_reads_arg(&mut self, f: VId) -> bool {
+        if self.vs.bad {
+            return false;
+        }
+        match self.vs.a.node(f) {
+            VNode::Lam(_, clo) => self.v_mask(clo.body) & 1 != 0,
+            _ => true,
+        }
+    }
+
+    /// The value of an argument, a `let` value or a domain. A term that is not an atom becomes a `Susp` node.
+    fn v_eval_arg(&mut self, e: ExprId, env: VEnv, sub: VSub) -> VId {
+        if is_atom(e.kind()) {
+            return self.v_eval(e, env, sub);
+        }
+        let env = if self.st.is_closed(e) { VEnv::NIL } else { env };
+        self.vs.a.mk(VNode::Susp(e, env, sub))
+    }
+
+    /// The closure of the binder body `body` in `env`, with the environment pruned (spec perf/19.5).
+    pub(crate) fn v_closure(&mut self, body: ExprId, env: VEnv, sub: VSub) -> VClo {
+        let env = self.v_prune(body, env);
+        VClo {
+            body,
+            env,
+            sub,
+            typed: false,
+        }
+    }
+
+    /// The environment of the binder body `body`: the entries of `env` that `body` reads, with a hole for each other entry, up to the last entry that `body` reads. Bound variable 0 of the body is the variable of the binder, so entry `i` of `env` is bound variable `i + 1` of the body.
+    pub(crate) fn v_prune(&mut self, body: ExprId, env: VEnv) -> VEnv {
+        let range = self.st.loose_range(body);
+        if range <= 1 {
+            return VEnv::NIL;
+        }
+        if range > 64 || self.vs.bad {
+            return env;
+        }
+        let n = range - 1;
+        let len = self.vs.a.env_len(env);
+        if len < n {
+            self.v_stop();
+            return env;
+        }
+        let need = self.v_mask(body) >> 1;
+        if len == n && need == low_bits(n) {
+            return env;
+        }
+        // Read the first `n` entries, then build the new list from the last entry to the first.
+        let b = self.vs.stk.len();
+        let mut e = env;
+        let mut i = 0;
+        while i < n {
+            let x = self.vs.a.env_head(e);
+            self.vs.stk.push(x);
+            e = self.vs.a.env_tail(e);
+            i += 1;
+        }
+        let mut r = VEnv::NIL;
+        let mut k = n;
+        while k > 0 {
+            k -= 1;
+            let x = if need & (1u64 << k) != 0 {
+                self.vs.stk[b + k as usize]
+            } else {
+                self.vs.a.hole()
+            };
+            r = self.vs.a.push_env(r, x);
+        }
+        self.vs.stk.truncate(b);
+        r
+    }
+
+    /// The set of the loose bound variables of `e` below 64, as a mask. A term with a loose bound variable at 64 or more, or a term that is too large for the walk, gives each bit below its loose range.
+    pub(crate) fn v_mask(&mut self, e: ExprId) -> u64 {
+        let range = self.st.loose_range(e);
+        if range == 0 {
+            return 0;
+        }
+        if range == 1 {
+            return 1;
+        }
+        if range > 64 {
+            return FULL;
+        }
+        let slot = mask_slot(e);
+        if self.vs.mask_k[slot] == e.0 {
+            return self.vs.mask_v[slot];
+        }
+        self.vs.stats.mask_walks += 1;
+        let mut budget = MASK_WALK;
+        let m = self.v_mask_walk(e, 0, &mut budget);
+        let m = if budget == 0 { low_bits(range) } else { m };
+        self.vs.mask_k[slot] = e.0;
+        self.vs.mask_v[slot] = m;
+        m
+    }
+
+    /// The loose bound variables of `e` at `k` or more, minus `k`, below 64. The walk stops when the budget is 0, and the caller then uses the full mask.
+    fn v_mask_walk(&mut self, e: ExprId, k: u32, budget: &mut u32) -> u64 {
+        if *budget == 0 || self.st.loose_range(e) <= k {
+            return 0;
+        }
+        *budget -= 1;
+        match self.st.node(e) {
+            Expr::BVar(i) => {
+                let j = i - k;
+                if j < 64 { 1u64 << j } else { 0 }
+            }
+            Expr::App(f, a) => self.v_mask_walk(f, k, budget) | self.v_mask_walk(a, k, budget),
+            Expr::Lam(b) => {
+                self.v_mask_walk(b.dom, k, budget) | self.v_mask_walk(b.body, k + 1, budget)
+            }
+            Expr::Pi(b) => {
+                self.v_mask_walk(b.dom, k, budget) | self.v_mask_walk(b.body, k + 1, budget)
+            }
+            Expr::Let(l) => {
+                let m = self.v_mask_walk(l.ty, k, budget) | self.v_mask_walk(l.value, k, budget);
+                m | self.v_mask_walk(l.body, k + 1, budget)
+            }
+            Expr::Proj(p) => self.v_mask_walk(p.expr, k, budget),
+            _ => 0,
+        }
+    }
+
+    /// `apply(f, a)`: beta for a lambda, a longer spine for a neutral value. Another value makes engine V stop.
+    pub fn v_apply(&mut self, f: VId, a: VId) -> VId {
+        if self.vs.bad {
+            return VId::NONE;
+        }
+        let fw = self.v_force(f);
+        if self.vs.bad {
+            return VId::NONE;
+        }
+        match self.vs.a.node(fw) {
+            VNode::Lam(_, clo) => self.v_inst(clo, a),
+            VNode::Neu(h, sp) => {
+                let sp2 = self.vs.a.push_spine(sp, a);
+                self.vs.a.mk(VNode::Neu(h, sp2))
+            }
+            _ => self.v_stop(),
+        }
+    }
+
+    /// The body of the closure with `a` as its variable. A typed closure gives the type of its body, and engine V must infer it, so this function does not take a typed closure.
+    pub(crate) fn v_inst(&mut self, clo: VClo, a: VId) -> VId {
+        if clo.typed {
+            return self.v_stop();
+        }
+        let env = if self.st.loose_range(clo.body) == 0 {
+            VEnv::NIL
+        } else {
+            self.vs.a.push_env(clo.env, a)
+        };
+        self.v_eval(clo.body, env, clo.sub)
+    }
+
+    /// The projection `i` of the structure value `v`: the field if `v` is an application of the constructor with all its arguments, or a stuck projection. The weak head normal form of `v` is not taken here.
+    pub(crate) fn v_proj(&mut self, sname: rulean_store::NameId, i: u32, v: VId) -> VId {
+        let w = self.v_force(v);
+        if self.vs.bad {
+            return VId::NONE;
+        }
+        let field = match self.vs.a.node(w) {
+            VNode::Neu(VHead::Const(c, _), sp) => self.v_ctor_field(c, sp, i),
+            _ => VId::NONE,
+        };
+        if field != VId::NONE {
+            return field;
+        }
+        self.vs.a.mk(VNode::Neu(
+            VHead::Proj(sname, i, w),
+            crate::vvalue::VSpine::NIL,
+        ))
+    }
+
+    /// Argument `nparams + i` of the spine `sp` of the constructor `c`, or `VId::NONE` if `c` is not a constructor or if the spine does not have all the arguments.
+    pub(crate) fn v_ctor_field(
+        &mut self,
+        c: rulean_store::NameId,
+        sp: crate::vvalue::VSpine,
+        i: u32,
+    ) -> VId {
+        let s = self.env.find(c);
+        if s == 0 {
+            return VId::NONE;
+        }
+        let (np, nf) = match &self.env.at(s).kind {
+            ConstKind::Ctor(ci) => (ci.nparams, ci.nfields),
+            _ => (0, u32::MAX),
+        };
+        if nf == u32::MAX || i >= nf || self.vs.a.spine_len(sp) != np + nf {
+            return VId::NONE;
+        }
+        // The spine has the last argument first.
+        let mut s = sp;
+        let mut k = np + nf - 1;
+        while k > np + i {
+            s = self.vs.a.spine_prefix(s);
+            k -= 1;
+        }
+        self.vs.a.spine_last(s)
+    }
+
+    /// The level `l` under the substitution `sub`.
+    pub(crate) fn v_level(&mut self, l: LevelId, sub: VSub) -> LevelId {
+        if sub == VSub::ID || !self.st.level_has_param(l) {
+            return l;
+        }
+        let key = (1u64 << 62) | ((l.0 as u64) << 31) | sub.0 as u64;
+        let slot = level_slot(key);
+        if self.vs.lvl_k[slot] == key {
+            return LevelId(self.vs.lvl_v[slot]);
+        }
+        let (c, ls) = self.vs.a.sub(sub);
+        let s = self.env.find(c);
+        if s == 0 {
+            self.v_stop();
+            return l;
+        }
+        let items = self.take_levels(ls);
+        let r = level::instantiate(&mut self.st, l, &self.env.at(s).lparams, &items);
+        self.give_levels(items);
+        self.vs.lvl_k[slot] = key;
+        self.vs.lvl_v[slot] = r.0;
+        r
+    }
+
+    /// The level list `ls` under the substitution `sub`.
+    pub(crate) fn v_levels(&mut self, ls: LevelListId, sub: VSub) -> LevelListId {
+        if sub == VSub::ID {
+            return ls;
+        }
+        let key = (2u64 << 62) | ((ls.0 as u64) << 31) | sub.0 as u64;
+        let slot = level_slot(key);
+        if self.vs.lvl_k[slot] == key {
+            return LevelListId(self.vs.lvl_v[slot]);
+        }
+        let mut items = self.take_levels(ls);
+        let mut i = 0;
+        while i < items.len() {
+            items[i] = self.v_level(items[i], sub);
+            i += 1;
+        }
+        let r = self.st.level_list(&items);
+        self.give_levels(items);
+        self.vs.lvl_k[slot] = key;
+        self.vs.lvl_v[slot] = r.0;
+        r
+    }
+}

@@ -26,6 +26,7 @@ use crate::session::{S_CHECK, S_INFER, Session};
 use crate::source::{NoSource, Source};
 use crate::trace::Trace;
 use crate::value::{Arena, ValueId};
+use crate::veval::VState;
 
 /// The default upper bound in bytes of a `Nat` literal (`LEAN_NAT_MAX_SIZE_DEFAULT`). This is semantics and not a resource limit (spec 05.11). The in-process kernel can set another bound in `Checker::nat_max` (spec 09.6).
 pub const NAT_MAX_BYTES: u64 = 128 * 1024 * 1024;
@@ -380,6 +381,8 @@ pub struct Checker<S: Source<B> = NoSource, B: Base = NoBase> {
     pub(crate) pstack: Vec<(ExprId, bool)>,
     /// The contexts and caches of engine F inference. They are cleared together with the arena.
     pub(crate) fi: FInfer,
+    /// The state of engine V (spec perf/19). Its tables are made at the first use.
+    pub vs: VState,
     /// The number of binders that `quote` of engine F has opened. Their free variables are not in the local context.
     pub(crate) f_under: u32,
     /// The read-backs of one top-level `quote`, at key (value, `base` and `k`). It is cleared at the start of each top-level `quote`, because a release of the arena between two calls can give an old value id to a new value.
@@ -547,6 +550,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             pmap: None,
             pstack: Vec::new(),
             fi: FInfer::new(),
+            vs: VState::new(),
             f_under: 0,
             c_quote: Lossy::new(),
             q_depth: 0,

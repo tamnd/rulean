@@ -1,6 +1,6 @@
 //! The value arena of engine V (spec perf/19.3).
 //!
-//! Each value, environment, spine and level substitution is hash-consed when it is made. The hash of a node mixes its kind and the handles of its fields, which are already hash-consed, so a hash costs a fixed number of steps, and two equal nodes have the same handle. The memo slots of a value are entries of side arrays with the index of the value.
+//! Each value, environment, spine and level substitution is hash-consed when it is made. The hash of a node mixes its kind and the handles of its fields, which are already hash-consed, so a hash costs a fixed number of steps, and two equal nodes have the same handle. The memo slots of a value (`whnf_core`, `whnf`, the type, and the value of a `Susp` node) are entries of side arrays with the index of the value.
 //!
 //! A local is a neutral value with a `Local` head: its depth, its type and, for a `let`, its value. Because a local is hash-consed like each other value, the local of a depth and a type is the same value in each declaration (spec perf/19.9).
 //!
@@ -126,6 +126,8 @@ pub enum Slot {
     Whnf,
     /// The type.
     Type,
+    /// The value of a `Susp` node.
+    Force,
 }
 
 /// The value arena of one worker.
@@ -136,6 +138,7 @@ pub struct VArena {
     whnf_core: Vec<u32>,
     whnf: Vec<u32>,
     types: Vec<u32>,
+    forced: Vec<u32>,
     envs: Vec<EnvNode>,
     env_hashes: Vec<u32>,
     spines: Vec<SpineNode>,
@@ -216,6 +219,7 @@ impl VArena {
             whnf_core: Vec::new(),
             whnf: Vec::new(),
             types: Vec::new(),
+            forced: Vec::new(),
             envs: Vec::new(),
             env_hashes: Vec::new(),
             spines: Vec::new(),
@@ -246,6 +250,7 @@ impl VArena {
         self.whnf_core.truncate(0);
         self.whnf.truncate(0);
         self.types.truncate(0);
+        self.forced.truncate(0);
         self.envs.truncate(0);
         self.env_hashes.truncate(0);
         self.spines.truncate(0);
@@ -318,6 +323,7 @@ impl VArena {
         self.whnf_core.push(u32::MAX);
         self.whnf.push(u32::MAX);
         self.types.push(u32::MAX);
+        self.forced.push(u32::MAX);
         self.value_table.put(pos, h, v.0 as Raw);
         v
     }
@@ -354,6 +360,7 @@ impl VArena {
             Slot::WhnfCore => VId(self.whnf_core[i]),
             Slot::Whnf => VId(self.whnf[i]),
             Slot::Type => VId(self.types[i]),
+            Slot::Force => VId(self.forced[i]),
         }
     }
 
@@ -364,6 +371,7 @@ impl VArena {
             Slot::WhnfCore => self.whnf_core[i] = r.0,
             Slot::Whnf => self.whnf[i] = r.0,
             Slot::Type => self.types[i] = r.0,
+            Slot::Force => self.forced[i] = r.0,
         }
     }
 

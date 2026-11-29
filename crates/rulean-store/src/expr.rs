@@ -479,6 +479,16 @@ impl<B: Base> Store<B> {
         }
     }
 
+    /// True if a new node of `kind` in the tier of the next nodes does not make the store go over its budget. A caller that can do without the node, as the session does with a copy into the frozen tier, asks first, so the store does not become full.
+    pub fn room_for(&self, kind: Kind) -> bool {
+        let tier = if self.use_scratch {
+            Tier::Scratch
+        } else {
+            Tier::Frozen
+        };
+        !self.grow_over_budget(tier, kind)
+    }
+
     /// True if the next node of `kind` in `tier` makes the arrays or the table of the tier grow, and the store would then be over its budget.
     ///
     /// A full store gives the handle of the first frozen node of the kind (see `intern_expr`). So while the frozen array of the kind is empty, the budget does not stop a new node, and the handle is always valid. The checker also compares its memory with the budget, so this gap does not let the memory grow with no limit.

@@ -10,7 +10,7 @@
 
 use rulean_nat::Nat;
 use rulean_store::ids::{low, raw};
-use rulean_store::{BinderInfo, Expr, ExprId, Kind, LevelListId, Literal, NameId, NatId};
+use rulean_store::{Base, BinderInfo, Expr, ExprId, Kind, LevelListId, Literal, NameId, NatId};
 
 use crate::conv::{F_DELTA, F_REC};
 use crate::env::ConstKind;
@@ -55,7 +55,7 @@ const KEY_DEPTH: u32 = 64;
 const UNFOLD_BITS: u32 = 28;
 const UNFOLD_VALUE: u32 = (1 << UNFOLD_BITS) - 1;
 
-impl<S: Source> Checker<S> {
+impl<S: Source<B>, B: Base> Checker<S, B> {
     /// The key of the node (tag, a, b) in `k_nodes` (spec 04.12). The same node gives the same key, and two different nodes give different keys.
     fn key_node(&mut self, tag: u32, a: Raw, b: Raw) -> u32 {
         if a < (1 << 27) {

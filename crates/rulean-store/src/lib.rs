@@ -49,9 +49,51 @@ pub struct Side {
     pub info: u32,
 }
 
-/// The store of one run.
+/// The frozen expressions of another store, which a store can read and cannot change (spec perf/13.2). A worker of the check stage has the store of the main checker as its base, so the workers share one copy of the frozen expressions.
+pub trait Base {
+    /// True if the base has frozen expressions. If it is false, the store does not call the other functions.
+    fn shared(&self) -> bool;
+    /// The frozen node with the index `i` of the kind `k` in the base.
+    fn base_node(&self, k: Kind, i: usize) -> Expr;
+    /// The side record of the frozen node with the index `i` of the kind with the number `k` in the base.
+    fn base_side(&self, k: usize, i: usize) -> Side;
+    /// Looks for `node` with the hash `h` in the frozen table of the base. The result is true and the handle if the base has the node.
+    fn base_find(&self, node: Expr, h: u32, stats: &mut ProbeStats) -> (bool, Raw);
+    /// The number of frozen nodes of each kind in the base.
+    fn base_counts(&self) -> [usize; ids::KIND_COUNT];
+    /// A copy of the base with no frozen expressions.
+    fn base_parts(&self) -> Store;
+}
+
+/// No base. This is the default, and then the store has all its expressions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NoBase;
+
+impl Base for NoBase {
+    #[inline(always)]
+    fn shared(&self) -> bool {
+        false
+    }
+    fn base_node(&self, _k: Kind, _i: usize) -> Expr {
+        Expr::BVar(0)
+    }
+    fn base_side(&self, _k: usize, _i: usize) -> Side {
+        Side { hash: 0, info: 0 }
+    }
+    fn base_find(&self, _node: Expr, _h: u32, _stats: &mut ProbeStats) -> (bool, Raw) {
+        (false, 0)
+    }
+    fn base_counts(&self) -> [usize; ids::KIND_COUNT] {
+        [0; ids::KIND_COUNT]
+    }
+    fn base_parts(&self) -> Store {
+        Store::new()
+    }
+}
+
+/// The store of one run. A store with a base (`B`) reads the frozen expressions of the base, and has only the frozen expressions that it makes after the base (spec perf/13.2).
 #[derive(Clone, Debug)]
-pub struct Store {
+pub struct Store<B: Base = NoBase> {
     // Strings: the bytes of all strings in one array.
     pub(crate) str_bytes: Vec<u8>,
     pub(crate) str_spans: Vec<Span>,
@@ -92,6 +134,10 @@ pub struct Store {
     pub(crate) interns: u64,
     // The counts of the walks of the expression tables (see `probe_stats`).
     pub(crate) probes: expr::ProbeStats,
+    // The base of the frozen expressions.
+    pub(crate) base: B,
+    // The number of frozen nodes of each kind in the base, so `node` reads no array of the base to find the tier of a handle.
+    pub(crate) blen: [usize; ids::KIND_COUNT],
 }
 
 impl Default for Store {
@@ -101,8 +147,92 @@ impl Default for Store {
 }
 
 impl Store {
+    /// A copy of the store with the strings, the names, the levels, the level lists and the literals, and no expressions. A worker store with this store as its base starts from this copy (spec perf/13.2).
+    pub fn without_exprs(&self) -> Store {
+        Store {
+            str_bytes: self.str_bytes.clone(),
+            str_spans: self.str_spans.clone(),
+            str_hash: self.str_hash.clone(),
+            str_table: self.str_table.clone(),
+            names: self.names.clone(),
+            name_hash: self.name_hash.clone(),
+            name_table: self.name_table.clone(),
+            levels: self.levels.clone(),
+            level_hash: self.level_hash.clone(),
+            level_param: self.level_param.clone(),
+            level_table: self.level_table.clone(),
+            list_items: self.list_items.clone(),
+            list_spans: self.list_spans.clone(),
+            list_hash: self.list_hash.clone(),
+            list_param: self.list_param.clone(),
+            list_table: self.list_table.clone(),
+            nats: self.nats.clone(),
+            nat_hash: self.nat_hash.clone(),
+            nat_table: self.nat_table.clone(),
+            exprs: expr::Nodes::new(false),
+            scratch: expr::Nodes::new(true),
+            use_scratch: false,
+            full: self.full,
+            app_memo: expr::AppMemo::new(),
+            nat_heap: self.nat_heap,
+            max_bytes: self.max_bytes,
+            interns: 0,
+            probes: expr::ProbeStats::default(),
+            blen: [0; ids::KIND_COUNT],
+            base: NoBase,
+        }
+    }
+
     /// A new store. It holds the anonymous name, the level zero and the empty level list.
     pub fn new() -> Store {
+        Store::empty_with(NoBase)
+    }
+}
+
+impl<B: Base> Store<B> {
+    /// A store with the base `base`, which is a store with no base. The new store has a copy of the strings, the names, the levels, the level lists and the literals of the base, because they are a small part of a store, and no frozen expression of its own. The memory budget is the budget of the base.
+    pub fn with_base(base: B) -> Store<B> {
+        if !base.shared() {
+            return Store::empty_with(base);
+        }
+        let b = base.base_parts();
+        let blen = base.base_counts();
+        Store {
+            str_bytes: b.str_bytes,
+            str_spans: b.str_spans,
+            str_hash: b.str_hash,
+            str_table: b.str_table,
+            names: b.names,
+            name_hash: b.name_hash,
+            name_table: b.name_table,
+            levels: b.levels,
+            level_hash: b.level_hash,
+            level_param: b.level_param,
+            level_table: b.level_table,
+            list_items: b.list_items,
+            list_spans: b.list_spans,
+            list_hash: b.list_hash,
+            list_param: b.list_param,
+            list_table: b.list_table,
+            nats: b.nats,
+            nat_hash: b.nat_hash,
+            nat_table: b.nat_table,
+            exprs: expr::Nodes::new(false),
+            scratch: expr::Nodes::new(true),
+            use_scratch: false,
+            full: b.full,
+            app_memo: expr::AppMemo::new(),
+            nat_heap: b.nat_heap,
+            max_bytes: b.max_bytes,
+            interns: 0,
+            probes: expr::ProbeStats::default(),
+            blen,
+            base,
+        }
+    }
+
+    /// A new store with the base `base` and the first names and levels.
+    fn empty_with(base: B) -> Store<B> {
         let mut s = Store {
             str_bytes: Vec::new(),
             str_spans: Vec::new(),
@@ -132,6 +262,8 @@ impl Store {
             max_bytes: usize::MAX,
             interns: 0,
             probes: expr::ProbeStats::default(),
+            base,
+            blen: [0; ids::KIND_COUNT],
         };
         s.init_names();
         s.init_levels();

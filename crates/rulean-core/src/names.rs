@@ -1,7 +1,7 @@
 //! Name operations of `name.cpp` of the official kernel that the inductive checks use.
 
 use alloc::vec::Vec;
-use rulean_store::{Name, NameId, Store};
+use rulean_store::{Base, Name, NameId, Store};
 
 /// Adds the bytes of `b` to the end of `out`.
 fn push_bytes(out: &mut Vec<u8>, b: &[u8]) {
@@ -41,7 +41,7 @@ fn same_bytes(a: &[u8], b: &[u8]) -> bool {
 }
 
 /// `Name.hasMacroScopes` of Lean: the last string part of `n` is `_hyg`.
-pub fn has_macro_scopes(st: &Store, n: NameId) -> bool {
+pub fn has_macro_scopes<B: Base>(st: &Store<B>, n: NameId) -> bool {
     match st.name(n) {
         Name::Str(_, part) => same_bytes(st.str_bytes(part), b"_hyg"),
         Name::Num(pre, _) => has_macro_scopes(st, pre),
@@ -50,7 +50,7 @@ pub fn has_macro_scopes(st: &Store, n: NameId) -> bool {
 }
 
 /// `s` after the name `b`: `Name.mkStr p (t ++ s)` if `b` is `p.t` for a string `t`, and `Name.mkStr b s` if not.
-fn append_to(st: &mut Store, b: NameId, s: &[u8]) -> NameId {
+fn append_to<B: Base>(st: &mut Store<B>, b: NameId, s: &[u8]) -> NameId {
     match st.name(b) {
         Name::Str(pre, part) => {
             let mut v: Vec<u8> = Vec::new();
@@ -63,7 +63,7 @@ fn append_to(st: &mut Store, b: NameId, s: &[u8]) -> NameId {
 }
 
 /// `name::append_after(s)`, which is `Name.appendAfter` of Lean v4.36.0 (`lean_name_append_after`). If `n` has no macro scopes, the result is `append_to(n, s)`. Then a numeric last part does not stay the last part. If `n` is a hygienic name `b._@.<parts>._hyg.<scopes>`, the result is `append_to(b, s)._@.<parts>._hyg.<scopes>`, so the macro scopes stay. `b` is the prefix of the last `_@` part before `_hyg`. As in Lean, a hygienic name without scopes gives `append_to(b, s)`, and a name with `_hyg` and without `_@` gives `append_to(anonymous, s)`, because `extractMacroScopes` panics and gives the default view. Lean also prints a message for the panic, and rulean does not.
-pub fn append_after(st: &mut Store, n: NameId, s: &[u8]) -> NameId {
+pub fn append_after<B: Base>(st: &mut Store<B>, n: NameId, s: &[u8]) -> NameId {
     if !has_macro_scopes(st, n) {
         return append_to(st, n, s);
     }
@@ -131,7 +131,7 @@ pub fn append_after(st: &mut Store, n: NameId, s: &[u8]) -> NameId {
 }
 
 /// `name::append_after(i)`, which is `Name.appendIndexAfter` of Lean v4.36.0: `append_after` with `_i`.
-pub fn append_index(st: &mut Store, n: NameId, i: u64) -> NameId {
+pub fn append_index<B: Base>(st: &mut Store<B>, n: NameId, i: u64) -> NameId {
     let mut b: Vec<u8> = Vec::new();
     b.push(b'_');
     push_dec(&mut b, i);
@@ -139,7 +139,12 @@ pub fn append_index(st: &mut Store, n: NameId, i: u64) -> NameId {
 }
 
 /// `name::replace_prefix`: if `n` starts with `prefix`, the prefix is changed to `new_prefix`.
-pub fn replace_prefix(st: &mut Store, n: NameId, prefix: NameId, new_prefix: NameId) -> NameId {
+pub fn replace_prefix<B: Base>(
+    st: &mut Store<B>,
+    n: NameId,
+    prefix: NameId,
+    new_prefix: NameId,
+) -> NameId {
     if n == prefix {
         return new_prefix;
     }
@@ -157,7 +162,7 @@ pub fn replace_prefix(st: &mut Store, n: NameId, prefix: NameId, new_prefix: Nam
 }
 
 /// `is_prefix_of(p, n)`: `n` is `p` or starts with the parts of `p`.
-pub fn is_prefix_of(st: &Store, p: NameId, n: NameId) -> bool {
+pub fn is_prefix_of<B: Base>(st: &Store<B>, p: NameId, n: NameId) -> bool {
     if n == p {
         return true;
     }
@@ -169,7 +174,7 @@ pub fn is_prefix_of(st: &Store, p: NameId, n: NameId) -> bool {
 }
 
 /// `a + b`: the parts of `b` after the parts of `a`.
-pub fn concat(st: &mut Store, a: NameId, b: NameId) -> NameId {
+pub fn concat<B: Base>(st: &mut Store<B>, a: NameId, b: NameId) -> NameId {
     match st.name(b) {
         Name::Anon => a,
         Name::Str(pre, part) => {
@@ -184,6 +189,6 @@ pub fn concat(st: &mut Store, a: NameId, b: NameId) -> NameId {
 }
 
 /// `I.rec`, the name of the recursor of `I` (`mk_rec_name`).
-pub fn rec_name(st: &mut Store, n: NameId) -> NameId {
+pub fn rec_name<B: Base>(st: &mut Store<B>, n: NameId) -> NameId {
     st.name_str_bytes(n, b"rec")
 }

@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 use crate::hash;
 use crate::ids::{LevelId, LevelListId, NameId, low, raw};
 use crate::table::Probe;
-use crate::{Span, Store};
+use crate::{Base, Span, Store};
 
 /// A level node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,7 +26,7 @@ const IMAX_SEED: u32 = 0x4c49_4d58;
 const PARAM_SEED: u32 = 0x4c50_4152;
 const LIST_SEED: u32 = 0x4c4c_5354;
 
-impl Store {
+impl<B: Base> Store<B> {
     pub(crate) fn init_levels(&mut self) {
         self.levels.push(Level::Zero);
         self.level_hash.push(ZERO_SEED);

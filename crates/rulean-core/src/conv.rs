@@ -6,7 +6,7 @@
 
 use rulean_format::Hints;
 use rulean_store::ids::raw;
-use rulean_store::{BinderInfo, Expr, ExprId, LevelId, LevelListId, NameId, SATURATED};
+use rulean_store::{Base, BinderInfo, Expr, ExprId, LevelId, LevelListId, NameId, SATURATED};
 
 use crate::env::{ConstKind, compare_hints};
 use crate::expr;
@@ -90,7 +90,7 @@ pub(crate) fn in_confirm_set(bits: u32) -> bool {
     bits & F_DELTA != 0 && bits & F_TYPED != 0
 }
 
-impl<S: Source> Checker<S> {
+impl<S: Source<B>, B: Base> Checker<S, B> {
     /// Counts the rules of a query in the confirm set.
     pub(crate) fn note_confirm(&mut self, confirm: bool) {
         if confirm && in_confirm_set(self.f_bits) {

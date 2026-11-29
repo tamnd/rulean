@@ -15,7 +15,7 @@ use crate::memo::Memo;
 use crate::source::Source;
 use crate::tc::{Checker, Fault};
 use alloc::vec::Vec;
-use rulean_store::{Expr, ExprId, Literal, Raw, Tier, hash};
+use rulean_store::{Base, Expr, ExprId, Literal, Raw, Tier, hash};
 
 /// The tag of an `infer` entry in infer-only mode. The key is (term, 0).
 pub(crate) const S_INFER: u8 = 1;
@@ -330,7 +330,7 @@ fn value_is_term(tag: u8) -> bool {
     tag != S_SUCCESS
 }
 
-impl<S: Source> Checker<S> {
+impl<S: Source<B>, B: Base> Checker<S, B> {
     /// True if `e` can be a key of the session: the session is on, and `e` is a frozen term without free variables. The session is not used with `rulean explain` and with `--confirm all`, because a hit skips the rules and the confirmation.
     #[inline]
     pub(crate) fn sess_key(&self, e: ExprId) -> bool {

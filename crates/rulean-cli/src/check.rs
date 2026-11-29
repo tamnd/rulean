@@ -12,10 +12,12 @@ use rulean_core::conv::Engine;
 use rulean_core::env::ConstKind;
 use rulean_core::profile::{self, Profile};
 use rulean_core::sched;
+use rulean_core::source::NoSource;
 use rulean_core::tc::{Checker, ErrorKind as CheckError};
 use rulean_format::{Decl, ErrorKind, Stream, rlb};
 use rulean_io::sha::Sha256;
-use rulean_store::Store;
+use rulean_store::ids::KIND_COUNT;
+use rulean_store::{Base, Expr, Kind, ProbeStats, Raw, Side, Store};
 
 use crate::exit::Code;
 use crate::limits::{self, Limited};
@@ -496,6 +498,38 @@ impl Tally {
     }
 }
 
+/// The frozen expressions of the main checker, which the workers of the check stage share (spec perf/13.2).
+#[derive(Clone, Copy, Debug)]
+struct Shared<'a>(&'a Store);
+
+impl Base for Shared<'_> {
+    #[inline(always)]
+    fn shared(&self) -> bool {
+        true
+    }
+    #[inline(always)]
+    fn base_node(&self, k: Kind, i: usize) -> Expr {
+        self.0.frozen_node(k, i)
+    }
+    #[inline(always)]
+    fn base_side(&self, k: usize, i: usize) -> Side {
+        self.0.frozen_side(k, i)
+    }
+    #[inline(always)]
+    fn base_find(&self, node: Expr, h: u32, stats: &mut ProbeStats) -> (bool, Raw) {
+        self.0.frozen_find(node, h, stats)
+    }
+    fn base_counts(&self) -> [usize; KIND_COUNT] {
+        self.0.frozen_counts()
+    }
+    fn base_parts(&self) -> Store {
+        self.0.without_exprs()
+    }
+}
+
+/// A worker of the check stage. Its store has the store of the main checker as its base.
+type Worker<'a> = Checker<NoSource, Shared<'a>>;
+
 /// Checks the declarations with the two-stage scheduler of spec 08.3 on `o.threads` workers. The result is the same as the result of `check_sequential`, except for the counts of the caches.
 fn check_parallel(o: &Options, c: &mut Checker, ds: &[Decl], rep: &mut Report) {
     let plan = c.plan(ds);
@@ -503,7 +537,7 @@ fn check_parallel(o: &Options, c: &mut Checker, ds: &[Decl], rep: &mut Report) {
     let main: &Checker = c;
     // The main checker and the workers share one budget. Each worker has a copy of the store, so the copies count too. The core has no shared state, so the total is here: before and after each job, a worker adds the change of its memory to the total and reads the memory of the others.
     let total = AtomicUsize::new(main.memory() + main.mem_others);
-    let publish = |w: &mut Checker| {
+    let publish = |w: &mut Worker| {
         let m = w.memory();
         total.fetch_add(m, Ordering::Relaxed);
         let now = total.fetch_sub(w.mem_published, Ordering::Relaxed) - w.mem_published;
@@ -514,8 +548,8 @@ fn check_parallel(o: &Options, c: &mut Checker, ds: &[Decl], rep: &mut Report) {
         o.threads,
         STACK_BYTES,
         &order,
-        || Checker::worker(main.st.clone(), main.env.clone(), main),
-        |w: &mut Checker, k| {
+        || Checker::worker(Store::with_base(Shared(&main.st)), main.env.clone(), main),
+        |w: &mut Worker, k| {
             publish(w);
             let r = w.run_job(&plan, ds, k);
             publish(w);

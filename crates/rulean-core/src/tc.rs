@@ -11,7 +11,7 @@ use rulean_format::Safety;
 use rulean_nat::Nat;
 use rulean_store::ids::{low, raw};
 use rulean_store::{
-    BinderInfo, Expr, ExprId, LevelId, LevelListId, Literal, NameId, Raw, Store, Tier,
+    Base, BinderInfo, Expr, ExprId, LevelId, LevelListId, Literal, NameId, NoBase, Raw, Store, Tier,
 };
 
 use crate::conv::{Engine, FStats};
@@ -201,18 +201,18 @@ pub struct Builtins {
     pub pin_names: Vec<NameId>,
 }
 
-fn name2(st: &mut Store, a: &[u8], b: &[u8]) -> NameId {
+fn name2<B: Base>(st: &mut Store<B>, a: &[u8], b: &[u8]) -> NameId {
     let r = st.anon();
     let p = st.name_str_bytes(r, a);
     st.name_str_bytes(p, b)
 }
 
-fn name1(st: &mut Store, a: &[u8]) -> NameId {
+fn name1<B: Base>(st: &mut Store<B>, a: &[u8]) -> NameId {
     let r = st.anon();
     st.name_str_bytes(r, a)
 }
 
-fn nat_op(st: &mut Store, out: &mut Vec<ExprId>, names: &mut Vec<NameId>, op: &[u8]) {
+fn nat_op<B: Base>(st: &mut Store<B>, out: &mut Vec<ExprId>, names: &mut Vec<NameId>, op: &[u8]) {
     let n = name2(st, b"Nat", op);
     let c = const0(st, n);
     out.push(c);
@@ -220,7 +220,7 @@ fn nat_op(st: &mut Store, out: &mut Vec<ExprId>, names: &mut Vec<NameId>, op: &[
 }
 
 /// The name with the parts of `b`, separated by a dot.
-pub(crate) fn dotted_name(st: &mut Store, b: &[u8]) -> NameId {
+pub(crate) fn dotted_name<B: Base>(st: &mut Store<B>, b: &[u8]) -> NameId {
     let mut n = st.anon();
     let mut part: Vec<u8> = Vec::new();
     let mut i = 0;
@@ -236,14 +236,14 @@ pub(crate) fn dotted_name(st: &mut Store, b: &[u8]) -> NameId {
     n
 }
 
-fn const0(st: &mut Store, n: NameId) -> ExprId {
+fn const0<B: Base>(st: &mut Store<B>, n: NameId) -> ExprId {
     let ls = st.level_list_empty();
     st.mk_const(n, ls)
 }
 
 impl Builtins {
     /// Interns the names and the terms.
-    pub fn new(st: &mut Store) -> Builtins {
+    pub fn new<B: Base>(st: &mut Store<B>) -> Builtins {
         let nat = name1(st, b"Nat");
         let nat_zero = name2(st, b"Nat", b"zero");
         let nat_succ = name2(st, b"Nat", b"succ");
@@ -356,8 +356,8 @@ pub(crate) fn to_lbool(b: bool) -> LBool {
 
 /// The type checker of engine R. `S` is the source of the constants (spec perf/06.2).
 #[derive(Debug)]
-pub struct Checker<S: Source = NoSource> {
-    pub st: Store,
+pub struct Checker<S: Source<B> = NoSource, B: Base = NoBase> {
+    pub st: Store<B>,
     pub env: Env,
     /// The source of the constants. The checker uses it only if the source of `env` is on.
     pub src: S,
@@ -526,9 +526,9 @@ impl Checker {
     }
 }
 
-impl<S: Source> Checker<S> {
+impl<S: Source<B>, B: Base> Checker<S, B> {
     /// A checker over the store, with an empty environment and the source `src`.
-    pub fn with_source(st: Store, src: S) -> Checker<S> {
+    pub fn with_source(st: Store<B>, src: S) -> Checker<S, B> {
         let mut st = st;
         let b = Builtins::new(&mut st);
         let dummy = b.e_nat_zero;

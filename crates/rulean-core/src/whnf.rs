@@ -5,7 +5,7 @@
 use alloc::vec::Vec;
 use rulean_format::Hints;
 use rulean_nat::Nat;
-use rulean_store::{Expr, ExprId, LevelListId, Literal, NameId, NatId, Tier};
+use rulean_store::{Base, Expr, ExprId, LevelListId, Literal, NameId, NatId, Tier};
 
 use crate::env::{ConstKind, RuleInfo};
 use crate::expr;
@@ -79,7 +79,7 @@ enum NatOut {
     None,
 }
 
-impl<S: Source> Checker<S> {
+impl<S: Source<B>, B: Base> Checker<S, B> {
     // Literals as constructors.
 
     /// `nat_lit_to_constructor`: `0` is `Nat.zero` and `n+1` is `Nat.succ n`.

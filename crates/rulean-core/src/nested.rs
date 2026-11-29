@@ -4,7 +4,7 @@
 
 use alloc::vec::Vec;
 use rulean_store::ids::raw;
-use rulean_store::{Expr, ExprId, LevelListId, NameId};
+use rulean_store::{Base, Expr, ExprId, LevelListId, NameId};
 
 use crate::env::{ConstInfo, ConstKind, InductInfo, RecInfo, RuleInfo};
 use crate::expr;
@@ -46,7 +46,7 @@ fn tail(v: &[ExprId], a: usize) -> Vec<ExprId> {
     out
 }
 
-impl<S: Source> Checker<S> {
+impl<S: Source<B>, B: Base> Checker<S, B> {
     // `elim_nested_inductive_fn`.
 
     /// `elim_nested_inductive_fn::operator()`. It adds the auxiliary types to `s` and changes the constructor types. The queue is the list of types of `s`, so the auxiliary types are processed too.

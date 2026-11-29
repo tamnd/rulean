@@ -9,7 +9,7 @@
 use alloc::vec::Vec;
 use rulean_nat::Nat;
 use rulean_store::ids::{Tier, low, raw};
-use rulean_store::{Expr, ExprId, Literal, NameId, NatId, Raw};
+use rulean_store::{Base, Expr, ExprId, Literal, NameId, NatId, Raw};
 
 use crate::env::ConstKind;
 use crate::expr;
@@ -220,7 +220,7 @@ pub struct Ground {
 /// The number of value nodes that `value_term` reads at most.
 const VT_FUEL: u32 = 64;
 
-impl<S: Source> Checker<S> {
+impl<S: Source<B>, B: Base> Checker<S, B> {
     /// A closed term with the value `v`. The value must be a suspended closed argument, a `Nat` literal, or a constant or a folded definition applied to such values. The function reads at most `VT_FUEL` nodes, so it is cheap. Engine F uses it to give a closed query to engine G.
     fn value_term(&mut self, v: ValueId, fuel: &mut u32) -> Option<ExprId> {
         if *fuel == 0 {
@@ -482,7 +482,7 @@ impl Ground {
     }
 }
 
-impl<S: Source> Checker<S> {
+impl<S: Source<B>, B: Base> Checker<S, B> {
     /// True if engine G may run on `e`: the term is closed and compound, and no mode needs the steps of engine R (the rule trace, the kernel diagnostics, the heartbeat and depth limits, the budget of an engine R query before engine F, and pinning).
     fn ground_ok(&self, e: ExprId) -> bool {
         let compound = matches!(

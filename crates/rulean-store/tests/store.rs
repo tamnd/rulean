@@ -5,7 +5,7 @@ use rulean_store::{
     BinderInfo, Expr, ExprId, Flags, Kind, Level, Literal, Name, SATURATED, Store, Tier,
 };
 
-fn name(s: &mut Store, dotted: &str) -> rulean_store::NameId {
+fn name<B: rulean_store::Base>(s: &mut Store<B>, dotted: &str) -> rulean_store::NameId {
     let mut n = s.anon();
     for part in dotted.split('.') {
         n = s.name_str_bytes(n, part.as_bytes());
@@ -398,4 +398,67 @@ fn reserve_exprs_changes_the_room_and_not_the_nodes() {
     let mut first = want[..10].to_vec();
     first.extend_from_slice(&want[3000..3009]);
     assert_eq!(build(&mut s, 10), first);
+}
+
+/// A worker store that reads the frozen nodes of a main store (spec perf/13.2).
+struct On<'a>(&'a Store);
+
+impl rulean_store::Base for On<'_> {
+    fn shared(&self) -> bool {
+        true
+    }
+    fn base_node(&self, k: Kind, i: usize) -> Expr {
+        self.0.frozen_node(k, i)
+    }
+    fn base_side(&self, k: usize, i: usize) -> rulean_store::Side {
+        self.0.frozen_side(k, i)
+    }
+    fn base_find(
+        &self,
+        node: Expr,
+        h: u32,
+        stats: &mut rulean_store::ProbeStats,
+    ) -> (bool, rulean_store::Raw) {
+        self.0.frozen_find(node, h, stats)
+    }
+    fn base_counts(&self) -> [usize; rulean_store::ids::KIND_COUNT] {
+        self.0.frozen_counts()
+    }
+    fn base_parts(&self) -> Store {
+        self.0.without_exprs()
+    }
+}
+
+#[test]
+fn a_store_on_a_base_shares_the_frozen_nodes() {
+    let mut main = Store::new();
+    let nat = name(&mut main, "Nat");
+    let empty = main.level_list_empty();
+    let c = main.mk_const(nat, empty);
+    let b0 = main.mk_bvar(0);
+    let a = main.mk_app(c, b0);
+    let base_apps = main.expr_count(Kind::App);
+    let mut w = Store::with_base(On(&main));
+    // A node of the base has the same handle in the worker.
+    assert_eq!(w.mk_bvar(0), b0);
+    assert_eq!(w.mk_app(c, b0), a);
+    assert_eq!(w.node(a), main.node(a));
+    assert_eq!(w.hash(a), main.hash(a));
+    assert_eq!(w.expr_count(Kind::App), base_apps);
+    // A new node goes after the nodes of the base, and the worker finds it again.
+    let b1 = w.mk_bvar(1);
+    let a2 = w.mk_app(a, b1);
+    assert_eq!(a2.tier(), Tier::Frozen);
+    assert_eq!(a2.index(), base_apps);
+    assert_eq!(w.mk_app(a, b1), a2);
+    assert_eq!(w.node(a2), Expr::App(a, b1));
+    assert_eq!(w.expr_count(Kind::App), base_apps + 1);
+    // The names of the base are copied, so a name has the same handle.
+    assert_eq!(name(&mut w, "Nat"), nat);
+    // A scratch node of the worker does not change the frozen nodes.
+    w.set_scratch(true);
+    let b2 = w.mk_bvar(2);
+    assert_eq!(b2.tier(), Tier::Scratch);
+    assert_eq!(w.mk_app(c, b0), a);
+    assert_eq!(w.mk_app(a, b1), a2);
 }

@@ -5,7 +5,7 @@
 use alloc::vec::Vec;
 use rulean_format::{Induct, Safety};
 use rulean_store::ids::raw;
-use rulean_store::{BinderInfo, Expr, ExprId, LevelId, LevelListId, NameId, Store};
+use rulean_store::{Base, BinderInfo, Expr, ExprId, LevelId, LevelListId, NameId, Store};
 
 use crate::env::{ConstInfo, ConstKind, CtorInfo, InductInfo, RecInfo, RuleInfo};
 use crate::expr;
@@ -138,7 +138,7 @@ fn copy_exprs(v: &[ExprId], a: usize, b: usize) -> Vec<ExprId> {
 }
 
 /// True if `e` is the bound variable `k`.
-fn is_bvar(st: &Store, e: ExprId, k: u32) -> bool {
+fn is_bvar<B: Base>(st: &Store<B>, e: ExprId, k: u32) -> bool {
     match st.node(e) {
         Expr::BVar(j) => j == k,
         _ => false,
@@ -146,7 +146,7 @@ fn is_bvar(st: &Store, e: ExprId, k: u32) -> bool {
 }
 
 /// True if `args[i]` is the bound variable `offset - 1 - i` for each `i`. The caller makes sure that `offset` is at least the length of `args`.
-fn params_are_bvars(st: &Store, args: &[ExprId], offset: u32) -> bool {
+fn params_are_bvars<B: Base>(st: &Store<B>, args: &[ExprId], offset: u32) -> bool {
     let mut i = 0;
     while i < args.len() && is_bvar(st, args[i], offset - 1 - i as u32) {
         i += 1;
@@ -155,7 +155,7 @@ fn params_are_bvars(st: &Store, args: &[ExprId], offset: u32) -> bool {
 }
 
 /// The type of a free variable, or `e`.
-fn fvar_type(st: &Store, e: ExprId) -> ExprId {
+fn fvar_type<B: Base>(st: &Store<B>, e: ExprId) -> ExprId {
     match st.node(e) {
         Expr::FVar(_, ty) => ty,
         _ => e,
@@ -163,7 +163,7 @@ fn fvar_type(st: &Store, e: ExprId) -> ExprId {
 }
 
 /// The number of leading `pi` binders of `t`.
-fn pi_arity(st: &Store, t0: ExprId) -> u32 {
+fn pi_arity<B: Base>(st: &Store<B>, t0: ExprId) -> u32 {
     let mut t = t0;
     let mut n = 0;
     let mut go = true;
@@ -179,7 +179,7 @@ fn pi_arity(st: &Store, t0: ExprId) -> u32 {
     n
 }
 
-impl<S: Source> Checker<S> {
+impl<S: Source<B>, B: Base> Checker<S, B> {
     /// `environment::add_inductive`. With `kernel_api`, the block has no recursors and the fields that the checker computes are not compared.
     pub fn add_inductive(&mut self, d: &Induct) -> Option<Fault> {
         let saved = self.env.len();

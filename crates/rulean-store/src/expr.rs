@@ -13,7 +13,7 @@ use crate::ids::{
     StrId, Tier, low, raw,
 };
 use crate::table::{Probe, Table};
-use crate::{Side, Store};
+use crate::{Base, Side, Store};
 
 /// The value of a saturated loose bound variable range (spec 04.2.2). A node with this range can have loose bound variables at any index, so a user must not skip it by its range.
 pub const SATURATED: u32 = (1 << 24) - 1;
@@ -211,6 +211,17 @@ impl Nodes {
         self.sides[kind as usize].len()
     }
 
+    /// The number of nodes of each kind.
+    pub(crate) fn counts(&self) -> [usize; KIND_COUNT] {
+        let mut c = [0; KIND_COUNT];
+        let mut k = 0;
+        while k < KIND_COUNT {
+            c[k] = self.sides[k].len();
+            k += 1;
+        }
+        c
+    }
+
     /// The bytes of the node arrays and the side records.
     pub(crate) fn bytes(&self) -> usize {
         let mut sides = 0;
@@ -299,8 +310,14 @@ pub struct ProbeStats {
     pub hits: u64,
 }
 
-/// The walk for a node in the table of one tier. The result is (found, value, position): the value is the handle if found is true, and the position is the free slot where the walk stopped if found is false. The walk adds its counts to `stats`.
-fn probe(nodes: &Nodes, node: Expr, h: u32, stats: &mut ProbeStats) -> (bool, Raw, usize) {
+/// The walk for a node in the table of one tier. A handle of the table of kind `node.kind()` has an index `off` more than its position in the arrays (see `push_node`). The result is (found, value, position): the value is the handle if found is true, and the position is the free slot where the walk stopped if found is false. The walk adds its counts to `stats`.
+fn probe(
+    nodes: &Nodes,
+    node: Expr,
+    h: u32,
+    off: usize,
+    stats: &mut ProbeStats,
+) -> (bool, Raw, usize) {
     let kind = node.kind();
     let mut pos = nodes.table.start(h);
     // `ExprId(0)` is a valid handle (bound variable node 0), so a flag says if the walk found the node.
@@ -319,7 +336,7 @@ fn probe(nodes: &Nodes, node: Expr, h: u32, stats: &mut ProbeStats) -> (bool, Ra
                 if same_hash {
                     compares += 1;
                 }
-                if same_hash && nodes.get(kind, id.index()) == node {
+                if same_hash && nodes.get(kind, id.index() - off) == node {
                     hit = true;
                     found = v;
                     walking = false;
@@ -448,7 +465,7 @@ impl Nodes {
 /// The largest count of nodes that `Store::reserve_exprs` makes room for. A larger estimate is not a real export of today, and the room stays below 4 GiB of slots.
 const MAX_RESERVE: usize = 1 << 28;
 
-impl Store {
+impl<B: Base> Store<B> {
     /// Makes room in the table of the frozen expressions for at least `n` nodes, so the table does not grow while a parse adds them. A reader calls it before the parse, with an estimate from the size of the input. The call does nothing if the table has a node, if the table already has the room, if `n` is more than `MAX_RESERVE`, or if the room would put the store over its budget. So the call changes the memory of the store and never changes the nodes.
     pub fn reserve_exprs(&mut self, n: usize) {
         if n <= MAX_RESERVE && self.exprs.table.len() == 0 {
@@ -477,7 +494,7 @@ impl Store {
     }
 }
 
-/// Adds a node that is not in the table to the arrays of one tier, at the free slot `pos` of the walk. The result is None if the array of the kind is full.
+/// Adds a node that is not in the table to the arrays of one tier, at the free slot `pos` of the walk. The index of the new handle is `off` more than its position in the arrays, where `off` is the number of frozen nodes of the kind in the base. The result is None if the array of the kind is full.
 fn push_node(
     nodes: &mut Nodes,
     tier: Tier,
@@ -485,12 +502,13 @@ fn push_node(
     h: u32,
     info: u32,
     pos: usize,
+    off: usize,
 ) -> Option<ExprId> {
     let kind = node.kind();
-    if nodes.count(kind) >= MAX_INDEX as usize {
+    if off + nodes.count(kind) >= MAX_INDEX as usize {
         None
     } else {
-        let id = ExprId::new(tier, kind, nodes.count(kind) as Raw);
+        let id = ExprId::new(tier, kind, (off + nodes.count(kind)) as Raw);
         nodes.push(node);
         nodes.sides[kind as usize].push(Side { hash: h, info });
         nodes.table.put(pos, h, id.0);
@@ -499,19 +517,70 @@ fn push_node(
 }
 
 impl Store {
+    /// The frozen node with the index `i` of the kind `k`. A worker store with this store as its base reads it (spec perf/13.2).
+    #[inline(always)]
+    pub fn frozen_node(&self, k: Kind, i: usize) -> Expr {
+        self.exprs.get(k, i)
+    }
+
+    /// The side record of the frozen node with the index `i` of the kind with the number `k`.
+    #[inline(always)]
+    pub fn frozen_side(&self, k: usize, i: usize) -> Side {
+        self.exprs.sides[k][i]
+    }
+
+    /// Looks for `node` with the hash `h` in the frozen table. The result is true and the handle if the frozen tier has the node.
+    #[inline]
+    pub fn frozen_find(&self, node: Expr, h: u32, stats: &mut ProbeStats) -> (bool, Raw) {
+        let (hit, found, _) = probe(&self.exprs, node, h, 0, stats);
+        (hit, found)
+    }
+
+    /// The number of frozen nodes of each kind.
+    pub fn frozen_counts(&self) -> [usize; KIND_COUNT] {
+        self.exprs.counts()
+    }
+}
+
+impl<B: Base> Store<B> {
     /// The node of an expression.
     #[inline(always)]
     pub fn node(&self, e: ExprId) -> Expr {
         match e.tier() {
-            Tier::Frozen => self.exprs.get(e.kind(), e.index()),
+            Tier::Frozen => {
+                if self.base.shared() {
+                    let (k, i) = (e.kind(), e.index());
+                    let n = self.blen[k as usize];
+                    if i < n {
+                        self.base.base_node(k, i)
+                    } else {
+                        self.exprs.get(k, i - n)
+                    }
+                } else {
+                    self.exprs.get(e.kind(), e.index())
+                }
+            }
             Tier::Scratch => self.scratch.get(e.kind(), e.index()),
         }
     }
 
     /// The side record of an expression.
+    #[inline(always)]
     pub fn side(&self, e: ExprId) -> Side {
         match e.tier() {
-            Tier::Frozen => self.exprs.sides[e.kind() as usize][e.index()],
+            Tier::Frozen => {
+                if self.base.shared() {
+                    let (k, i) = (e.kind() as usize, e.index());
+                    let n = self.blen[k];
+                    if i < n {
+                        self.base.base_side(k, i)
+                    } else {
+                        self.exprs.sides[k][i - n]
+                    }
+                } else {
+                    self.exprs.sides[e.kind() as usize][e.index()]
+                }
+            }
             Tier::Scratch => self.scratch.sides[e.kind() as usize][e.index()],
         }
     }
@@ -548,34 +617,44 @@ impl Store {
     }
 
     /// The structural hash of an expression.
+    #[inline]
     pub fn hash(&self, e: ExprId) -> u32 {
         self.side(e).hash
     }
 
     /// The loose bound variable range: every loose bound variable of the term has an index below it. It is `SATURATED` if it does not fit in 24 bits.
+    #[inline]
     pub fn loose_range(&self, e: ExprId) -> u32 {
         self.side(e).info & SATURATED
     }
 
     /// True if the term has no loose bound variable.
+    #[inline]
     pub fn is_closed(&self, e: ExprId) -> bool {
         self.loose_range(e) == 0
     }
 
     /// The flags of an expression.
+    #[inline]
     pub fn flags(&self, e: ExprId) -> Flags {
         Flags((self.side(e).info >> 24) as u8)
     }
 
     /// The number of expression nodes of a kind.
     pub fn expr_count(&self, kind: Kind) -> usize {
-        self.exprs.count(kind)
+        self.base_count(kind as usize) + self.exprs.count(kind)
+    }
+
+    /// The number of frozen nodes of the kind with the number `k` in the base, or 0 if the store has no base.
+    #[inline(always)]
+    fn base_count(&self, k: usize) -> usize {
+        if self.base.shared() { self.blen[k] } else { 0 }
     }
 
     /// The number of frozen expression nodes of the kind with the number `k`, or 0 if there is no such kind.
     pub fn kind_count(&self, k: usize) -> usize {
         if k < KIND_COUNT {
-            self.exprs.sides[k].len()
+            self.base_count(k) + self.exprs.sides[k].len()
         } else {
             0
         }
@@ -586,7 +665,7 @@ impl Store {
         let mut n = 0;
         let mut k = 0;
         while k < KIND_COUNT {
-            n += self.exprs.sides[k].len();
+            n += self.base_count(k) + self.exprs.sides[k].len();
             k += 1;
         }
         n
@@ -597,28 +676,38 @@ impl Store {
         // A frozen node has only frozen fields, so a node with a scratch field is not in the frozen tier.
         let scratch_field = has_scratch_field(node);
         let mut fpos: usize = 0;
+        let off = self.base_count(node.kind() as usize);
         if !scratch_field {
-            let (hit, found, pos) = probe(&self.exprs, node, h, &mut self.probes);
-            if hit {
-                return ExprId(found);
+            if self.base.shared() {
+                let (hit, found) = self.base.base_find(node, h, &mut self.probes);
+                if hit {
+                    return ExprId(found);
+                }
             }
-            fpos = pos;
+            // In the scratch tier a worker needs the walk of its own frozen table only for a hit, so the walk is not done while that table is empty.
+            if !(self.use_scratch && self.exprs.table.is_empty()) {
+                let (hit, found, pos) = probe(&self.exprs, node, h, off, &mut self.probes);
+                if hit {
+                    return ExprId(found);
+                }
+                fpos = pos;
+            }
         }
         let r = if !self.use_scratch {
             if self.grow_over_budget(Tier::Frozen, node.kind()) {
                 None
             } else {
-                push_node(&mut self.exprs, Tier::Frozen, node, h, info, fpos)
+                push_node(&mut self.exprs, Tier::Frozen, node, h, info, fpos, off)
             }
         } else {
-            let (hit, found, pos) = probe(&self.scratch, node, h, &mut self.probes);
+            let (hit, found, pos) = probe(&self.scratch, node, h, 0, &mut self.probes);
             if hit {
                 return ExprId(found);
             }
             if self.grow_over_budget(Tier::Scratch, node.kind()) {
                 None
             } else {
-                push_node(&mut self.scratch, Tier::Scratch, node, h, info, pos)
+                push_node(&mut self.scratch, Tier::Scratch, node, h, info, pos, 0)
             }
         };
         match r {

@@ -7,7 +7,7 @@
 use crate::hash;
 use crate::ids::{NameId, StrId, low, raw};
 use crate::table::Probe;
-use crate::{Span, Store};
+use crate::{Base, Span, Store};
 
 /// A name node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,7 +26,7 @@ const STR_SEED: u32 = 0x5354_5221;
 const NAME_STR_SEED: u32 = 0x4e53_5452;
 const NAME_NUM_SEED: u32 = 0x4e4e_554d;
 
-impl Store {
+impl<B: Base> Store<B> {
     pub(crate) fn init_names(&mut self) {
         self.names.push(Name::Anon);
         self.name_hash.push(ANON_HASH);

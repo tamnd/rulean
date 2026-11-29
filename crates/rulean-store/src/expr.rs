@@ -9,8 +9,8 @@ use rulean_nat::Nat;
 
 use crate::hash;
 use crate::ids::{
-    BinderInfo, ExprId, KIND_COUNT, Kind, LevelId, LevelListId, MAX_INDEX, NameId, NatId, Raw,
-    StrId, Tier, low, raw,
+    APP_CODE, BinderInfo, ExprId, INDEX_BITS, KIND_COUNT, Kind, LevelId, LevelListId, MAX_INDEX,
+    NameId, NatId, Raw, StrId, Tier, low, max_index, raw,
 };
 use crate::table::{Probe, Table};
 use crate::{Base, Side, Store};
@@ -124,6 +124,8 @@ pub(crate) struct Nodes {
     fvar: Vec<(u32, ExprId)>,
     sides: [Vec<Side>; KIND_COUNT],
     pub(crate) table: Table,
+    // True for the frozen tier. Its arrays only grow, so the measure counts their lengths (see `bytes`).
+    frozen: bool,
 }
 
 impl Nodes {
@@ -153,6 +155,7 @@ impl Nodes {
                 Vec::new(),
             ],
             table: Table::new(use_epochs),
+            frozen: !use_epochs,
         }
     }
 
@@ -192,6 +195,41 @@ impl Nodes {
         }
     }
 
+    /// The node of the handle `x` (spec perf/17.3). The `match` is on the code field, so the arms of the kinds use the index field with no change.
+    #[inline(always)]
+    fn get_id(&self, x: Raw) -> Expr {
+        let i = (x & (MAX_INDEX - 1)) as usize;
+        let c = low((x >> INDEX_BITS) & 0xf);
+        match c {
+            0 => Expr::BVar(self.bvar[i]),
+            1 => Expr::Sort(self.sort[i]),
+            2 => Expr::Const(self.cnst[i].0, self.cnst[i].1),
+            3 => Expr::App(self.app[i].0, self.app[i].1),
+            4 => Expr::Lam(self.lam[i]),
+            5 => Expr::Pi(self.pi[i]),
+            6 => Expr::Let(self.let_[i]),
+            7 => Expr::Lit(self.lit[i]),
+            8 => Expr::Proj(self.proj[i]),
+            9 => Expr::FVar(self.fvar[i].0, self.fvar[i].1),
+            _ => {
+                let j = i + (((c - APP_CODE + 1) as usize) << INDEX_BITS);
+                Expr::App(self.app[j].0, self.app[j].1)
+            }
+        }
+    }
+
+    /// The side record of the handle `x`, with a `match` on the code field as in `get_id`.
+    #[inline(always)]
+    fn side_id(&self, x: Raw) -> Side {
+        let i = (x & (MAX_INDEX - 1)) as usize;
+        let c = low((x >> INDEX_BITS) & 0xf);
+        if c >= APP_CODE {
+            self.sides[Kind::App as usize][i + (((c - APP_CODE + 1) as usize) << INDEX_BITS)]
+        } else {
+            self.sides[c as usize][i]
+        }
+    }
+
     fn push(&mut self, node: Expr) {
         match node {
             Expr::BVar(i) => self.bvar.push(i),
@@ -222,25 +260,30 @@ impl Nodes {
         c
     }
 
-    /// The bytes of the node arrays and the side records.
+    /// The bytes of the node arrays and the side records. The measure of the frozen tier counts the lengths of the arrays, and the measure of the scratch tier counts their capacities (spec perf/16.3). The frozen arrays only grow, and the part of a large array after its length is not written, so that part is not in the resident memory. The scratch arrays are used again after `clear`, so their pages stay in the resident memory.
     pub(crate) fn bytes(&self) -> usize {
         let mut sides = 0;
         let mut k = 0;
         while k < KIND_COUNT {
-            sides += self.sides[k].capacity() * 8;
+            sides += self.room(self.sides[k].len(), self.sides[k].capacity()) * 8;
             k += 1;
         }
         sides
-            + self.bvar.capacity() * 4
-            + self.sort.capacity() * 4
-            + self.cnst.capacity() * 8
-            + self.app.capacity() * 8
-            + self.lam.capacity() * 16
-            + self.pi.capacity() * 16
-            + self.let_.capacity() * 16
-            + self.lit.capacity() * 8
-            + self.proj.capacity() * 12
-            + self.fvar.capacity() * 8
+            + self.room(self.bvar.len(), self.bvar.capacity()) * 4
+            + self.room(self.sort.len(), self.sort.capacity()) * 4
+            + self.room(self.cnst.len(), self.cnst.capacity()) * 8
+            + self.room(self.app.len(), self.app.capacity()) * 8
+            + self.room(self.lam.len(), self.lam.capacity()) * 16
+            + self.room(self.pi.len(), self.pi.capacity()) * 16
+            + self.room(self.let_.len(), self.let_.capacity()) * 16
+            + self.room(self.lit.len(), self.lit.capacity()) * 8
+            + self.room(self.proj.len(), self.proj.capacity()) * 12
+            + self.room(self.fvar.len(), self.fvar.capacity()) * 8
+    }
+
+    /// The count of elements of an array that the measure of `bytes` uses: the length in the frozen tier, and the capacity in the scratch tier.
+    fn room(&self, len: usize, capacity: usize) -> usize {
+        if self.frozen { len } else { capacity }
     }
 }
 
@@ -448,11 +491,11 @@ impl AppMemo {
 }
 
 impl Nodes {
-    /// The bytes that the next node of `kind` adds when it makes the arrays or the table grow, or 0 if nothing grows. The arrays of one kind grow to about twice their size, so the estimate adds the current size of these arrays once more: the side records of 8 bytes and at most 16 bytes for a node. The table doubles, so the estimate adds its current size.
-    fn growth(&self, kind: Kind) -> usize {
+    /// The bytes that the next node of `kind` adds when it makes the arrays or the table grow, or 0 if nothing grows. In the scratch tier, the arrays of one kind grow to about twice their size, so the estimate adds the current size of these arrays once more: the side records of 8 bytes and at most 16 bytes for a node. In the frozen tier, the measure counts the lengths of the arrays, so the growth of an array adds nothing (see `bytes`). The table doubles and writes each slot, so the estimate adds its current size in the two tiers.
+    pub(crate) fn growth(&self, kind: Kind) -> usize {
         let sides = &self.sides[kind as usize];
         let mut extra: usize = 0;
-        if sides.len() >= sides.capacity() {
+        if !self.frozen && sides.len() >= sides.capacity() {
             extra = sides.capacity().saturating_mul(24);
         }
         if (self.table.len() + 1) * 2 > self.table.capacity() {
@@ -477,6 +520,16 @@ impl<B: Base> Store<B> {
                 }
             }
         }
+    }
+
+    /// True if a new node of `kind` in the tier of the next nodes does not make the store go over its budget. A caller that can do without the node, as the session does with a copy into the frozen tier, asks first, so the store does not become full.
+    pub fn room_for(&self, kind: Kind) -> bool {
+        let tier = if self.use_scratch {
+            Tier::Scratch
+        } else {
+            Tier::Frozen
+        };
+        !self.grow_over_budget(tier, kind)
     }
 
     /// True if the next node of `kind` in `tier` makes the arrays or the table of the tier grow, and the store would then be over its budget.
@@ -505,7 +558,7 @@ fn push_node(
     off: usize,
 ) -> Option<ExprId> {
     let kind = node.kind();
-    if off + nodes.count(kind) >= MAX_INDEX as usize {
+    if off + nodes.count(kind) >= max_index(kind) {
         None
     } else {
         let id = ExprId::new(tier, kind, (off + nodes.count(kind)) as Raw);
@@ -557,10 +610,10 @@ impl<B: Base> Store<B> {
                         self.exprs.get(k, i - n)
                     }
                 } else {
-                    self.exprs.get(e.kind(), e.index())
+                    self.exprs.get_id(e.0)
                 }
             }
-            Tier::Scratch => self.scratch.get(e.kind(), e.index()),
+            Tier::Scratch => self.scratch.get_id(e.0),
         }
     }
 
@@ -578,10 +631,10 @@ impl<B: Base> Store<B> {
                         self.exprs.sides[k][i - n]
                     }
                 } else {
-                    self.exprs.sides[e.kind() as usize][e.index()]
+                    self.exprs.side_id(e.0)
                 }
             }
-            Tier::Scratch => self.scratch.sides[e.kind() as usize][e.index()],
+            Tier::Scratch => self.scratch.side_id(e.0),
         }
     }
 
@@ -713,6 +766,13 @@ impl<B: Base> Store<B> {
         match r {
             Some(id) => id,
             None => {
+                if !self.full {
+                    self.full_need = if self.use_scratch {
+                        self.scratch.growth(node.kind())
+                    } else {
+                        self.exprs.growth(node.kind())
+                    };
+                }
                 self.full = true;
                 ExprId::new(Tier::Frozen, node.kind(), 0)
             }

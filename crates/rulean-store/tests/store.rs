@@ -304,6 +304,8 @@ fn memory_budget_makes_the_store_full() {
     assert!(s.is_full(), "the budget did not stop the store");
     // The store stops before an array grows past the budget, so the measure stays below it.
     assert!(s.memory().total() <= start + (64 << 10));
+    // The store keeps the size of the growth that went over the budget.
+    assert!(s.memory().total() + s.full_need() > start + (64 << 10));
     // The same nodes with no budget fit.
     let mut s = Store::new();
     for j in 0..i {
@@ -316,6 +318,44 @@ fn memory_budget_makes_the_store_full() {
     s.set_max_bytes(s.memory().total() + 4096);
     let big = Nat::from_limbs(vec![u64::MAX; 1024]);
     s.intern_nat(big);
+    assert!(s.is_full());
+    // A literal is not the growth of an expression tier.
+    assert_eq!(s.full_need(), 0);
+}
+
+#[test]
+fn frozen_arrays_count_by_length() {
+    // A frozen node adds the bytes of its node and its side record, also when the array grows (spec perf/16.3).
+    let mut s = Store::new();
+    let mut i = 0u32;
+    while i < 5000 {
+        let before = s.memory().exprs;
+        s.mk_bvar(i);
+        assert_eq!(s.memory().exprs - before, 12, "bvar {i}");
+        i += 1;
+    }
+    // The scratch tier counts by capacity, so a growth there adds more than one node.
+    s.set_scratch(true);
+    let before = s.memory().exprs;
+    s.mk_bvar(i);
+    assert!(s.memory().exprs - before > 12);
+}
+
+#[test]
+fn room_for_stops_before_the_store_is_full() {
+    let mut s = Store::new();
+    let first = s.mk_bvar(0);
+    let start = s.memory().total();
+    s.set_max_bytes(start + (64 << 10));
+    let mut i = 1u32;
+    while s.room_for(first.kind()) && i < 1_000_000 {
+        s.mk_bvar(i);
+        i += 1;
+    }
+    assert!(!s.room_for(first.kind()), "the budget gave no stop");
+    // A caller that asks first does not make the store full.
+    assert!(!s.is_full());
+    s.mk_bvar(i);
     assert!(s.is_full());
 }
 
@@ -424,9 +464,6 @@ impl rulean_store::Base for On<'_> {
     fn base_counts(&self) -> [usize; rulean_store::ids::KIND_COUNT] {
         self.0.frozen_counts()
     }
-    fn base_parts(&self) -> Store {
-        self.0.without_exprs()
-    }
 }
 
 #[test]
@@ -438,7 +475,7 @@ fn a_store_on_a_base_shares_the_frozen_nodes() {
     let b0 = main.mk_bvar(0);
     let a = main.mk_app(c, b0);
     let base_apps = main.expr_count(Kind::App);
-    let mut w = Store::with_base(On(&main));
+    let mut w = Store::with_base(On(&main), main.without_exprs());
     // A node of the base has the same handle in the worker.
     assert_eq!(w.mk_bvar(0), b0);
     assert_eq!(w.mk_app(c, b0), a);

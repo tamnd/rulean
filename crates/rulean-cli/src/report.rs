@@ -47,6 +47,32 @@ pub struct Report {
     pub interns: u64,
     /// The counts of the walks of the expression tables of the store, with the parse (spec perf/05.5). With `--threads`, this is the sum over the stores.
     pub probes: rulean_store::ProbeStats,
+    /// The memory of the main checker at the end of the run.
+    pub memory: MemoryReport,
+}
+
+/// The memory of the main checker at the end of a run, in bytes. All values are estimates from the capacities of the arrays (spec 05.11.1), so they can be more than the resident memory.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MemoryReport {
+    /// The budget of `--max-memory`, or `usize::MAX` if there is no budget.
+    pub budget: usize,
+    /// The estimate of `Checker::memory`, with the store.
+    pub checker: usize,
+    /// The parts of the store.
+    pub exprs: usize,
+    pub names: usize,
+    pub strings: usize,
+    pub levels: usize,
+    pub nats: usize,
+    pub tables: usize,
+    /// The scratch tier, which is also in `exprs` and `tables`.
+    pub scratch: usize,
+    /// The memory of the decoded declarations of the input.
+    pub others: usize,
+    /// The bytes of the growth that made the store full (see `Store::full_need`).
+    pub full_need: usize,
+    /// The number of frozen nodes of each kind, in the order of `Kind` (spec perf/17).
+    pub frozen_nodes: [usize; rulean_store::KIND_COUNT],
 }
 
 /// The number of declarations in `slowest`.
@@ -159,6 +185,26 @@ pub fn json(r: &Report) -> String {
     s.push_str(&format!(
         "  \"session\": {{ \"on\": {}, \"entries\": {}, \"hits\": {}, \"stores\": {}, \"drops\": {}, \"evictions\": {}, \"promoted\": {} }},\n",
         r.session, r.s_entries, t.hits, t.stores, t.drops, t.evictions, t.promoted
+    ));
+    let m = &r.memory;
+    s.push_str(&format!(
+        "  \"memory\": {{ \"budget\": {}, \"checker\": {}, \"exprs\": {}, \"names\": {}, \"strings\": {}, \"levels\": {}, \"nats\": {}, \"tables\": {}, \"scratch\": {}, \"others\": {}, \"full_need\": {}, \"frozen_nodes\": [{}] }},\n",
+        if m.budget == usize::MAX { "null".to_owned() } else { m.budget.to_string() },
+        m.checker,
+        m.exprs,
+        m.names,
+        m.strings,
+        m.levels,
+        m.nats,
+        m.tables,
+        m.scratch,
+        m.others,
+        m.full_need,
+        m.frozen_nodes
+            .iter()
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
     ));
     s.push_str("  \"slowest\": [");
     for (i, (n, us)) in r.slowest.iter().enumerate() {

@@ -549,9 +549,10 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         true
     }
 
-    /// Builds the frozen copy of the node `x`, whose fields are frozen or in `map`. It gives false if the budget is used, if the store is full, or for a free variable if `fvars` is false.
+    /// Builds the frozen copy of the node `x`, whose fields are frozen or in `map`. It gives false if the budget is used, if the store has no room for the node in its memory budget, if the store is full, or for a free variable if `fvars` is false.
     fn promote_node(&mut self, x: ExprId, map: &mut Memo, budget: &mut usize, fvars: bool) -> bool {
-        if *budget == 0 {
+        // A copy is not necessary for the result, so it stops before a growth of the frozen tier that goes over the memory budget. Then the store does not become full, and the check goes on.
+        if *budget == 0 || !self.st.room_for(x.kind()) {
             return false;
         }
         *budget -= 1;

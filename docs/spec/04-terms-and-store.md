@@ -17,13 +17,14 @@ This document specifies how rulean represents names, levels, expressions, values
 ```
 ExprId = u32
   bit 31      : tier (0 = frozen, 1 = scratch)
-  bits 27..30 : kind (bvar, sort, const, app, lam, pi, let, lit, proj, fvar)   -- 4 bits
-  bits 0..26  : index into the array of that kind in that tier                 -- 2^27 = 134 M per kind per tier
+  bits 27..30 : code (0..9: the kind bvar, sort, const, app, lam, pi, let, lit, proj, fvar; 10..15: a block of app)
+  bits 0..26  : index into the block                                          -- 2^27 = 134 M per block
 ```
 
-- The kind is in the handle, so a `match` on the kind needs no memory load.
-- 134 M entries per kind and tier is enough: Mathlib's export has 112 M lines in total for all record kinds (A§4.1). FLT (Anthropic) has a 37.8 GB export, about 6.4 times Mathlib. If a corpus needs more than 2^27 nodes of one kind, the store switches to a 64-bit handle build (`--features wide`). That build is a separate type, checked by the same proof with a generic width.
-- In the `wide` build, `ExprId` holds a `u64`: bit 63 is the tier, bits 59..62 are the kind and bits 0..58 are the index. The type `Raw` of `rulean-store` is the integer type of the handle, `u32` or `u64`. The memo tables, the session table and the index tables of the parsers store values of type `Raw`. A hash mixes the low 32 bits and then the high 32 bits of a `Raw` value, so the hashes of the two builds are different. `NameId`, `LevelId` and the other handles stay 32 bits in both builds.
+- Each kind has one block of 2^27 nodes in a tier, with the code of the kind. `app` has 6 more blocks with the codes 10 to 15, so a tier has at most 7 times 2^27 = 939 M `app` nodes (perf/17). An `app` node with an index `i` of 2^27 or more has the code `9 + i / 2^27`.
+- The kind is in the handle, so a `match` on the kind needs no memory load. The read of a node and of a side record is a `match` on the code.
+- The full Mathlib export has 2^27 `app` nodes in the frozen tier (perf/17.2), and less than 71% of 2^27 nodes of each other kind. FLT (Anthropic) has a 37.8 GB export, about 6.4 times Mathlib. If a corpus needs more nodes of one kind than the blocks give, the store switches to a 64-bit handle build (`--features wide`). That build is a separate type, checked by the same proof with a generic width.
+- In the `wide` build, `ExprId` holds a `u64`: bit 63 is the tier, bits 59..62 are the code and bits 0..58 are the index, with the same codes as above. The type `Raw` of `rulean-store` is the integer type of the handle, `u32` or `u64`. The memo tables, the session table and the index tables of the parsers store values of type `Raw`. A hash mixes the low 32 bits and then the high 32 bits of a `Raw` value, so the hashes of the two builds are different. `NameId`, `LevelId` and the other handles stay 32 bits in both builds.
 - `rulean version` gives the width of the build. On Init of v4.36.0, `rulean olean` in the `wide` build uses 3.5% more instructions and 27% more memory than in the default build, and it gives the same verdict. CI runs clippy and the tests on the `wide` build. The `.rlb` format keeps 32-bit expression indices, so a file has at most 2^32 expressions in both builds.
 
 ### 04.2.2 Node arrays

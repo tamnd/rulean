@@ -59,3 +59,16 @@ The layouts with more codes for `Lam` and `Pi` change the code of most kinds, so
 ## 17.5 Result
 
 The frozen `App` array has room for 7 times 2^27 nodes, so the full Mathlib export does not reach the limit. The `.rlb` format keeps its expression indices and does not change.
+
+## 17.6 The load of the frozen table
+
+After the change of 17.3, the corpus run 46286321836 (branch of PR #294) accepts 384701 of 721845 declarations with `rulean check`, and 606118 of 789036 with `rulean olean`. Then it stops again with a full store. The memory object gives `full_need` 4096 MiB, and a measure of 11922 MiB of a budget of 12786 MiB. The frozen tier has 268.4 M nodes, of which 229.9 M are `App` nodes. So the cause is not the limit of a kind. The frozen table has 2^29 slots of 8 bytes, and it doubles when its load goes above 1/2, which is at 2^28 nodes. The doubling needs 4096 MiB more, and this goes above the budget.
+
+The change has two parts.
+
+- A table has a dense mode, where it doubles at a load above 3/4 in place of 1/2. The store puts the frozen table in this mode when the next node makes the table double and the doubling goes above the budget. So 2^29 slots hold up to 402 M nodes. A walk is then longer. With linear probes, a walk for a new node reads about 8.5 slots at a load of 3/4, and about 2.5 slots at a load of 1/2.
+- In the dense mode, each new frozen node counts its own bytes against the budget. Before the change, only the growth of the table made a test of the budget in the frozen tier, because the measure counts the lengths of the frozen arrays (section 16). In the dense mode the table does not grow at 1/2, so without this test the arrays could go above the budget.
+
+A run that stays below the budget does not use the dense mode, so its walks and its count of instructions do not change. The perf set of the Arena gives 107.8 G with the change, and 107.6 G before it (the minimum of 3 runs).
+
+The report also gives 1 rejected declaration in both runs, with the verdict `resource`. A fault after the store is full can come from a wrong handle, so it is not a reject. Now a run with a full store gives 0 rejected declarations.

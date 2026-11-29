@@ -604,9 +604,11 @@ fn check_parallel(o: &Options, c: &mut Checker, ds: &[Decl], rep: &mut Report) {
     }
 }
 
-/// The result of a run where an array of the store was full. Then some handles are wrong, so the run stops with a resource error (see the crate `rulean-store`). With a memory budget, the cause can also be the budget.
+/// The result of a run where an array of the store was full. Then some handles are wrong, so the run stops with a resource error (see the crate `rulean-store`), and the count of rejected declarations is 0. With a memory budget, the cause can also be the budget.
 fn store_full(c: &Checker, rep: &mut Report) {
     rep.code = Code::Resource;
+    // A fault after the store is full can come from a wrong handle, so it is not a reject.
+    rep.rejected = 0;
     rep.error = Some(match c.max_memory() {
         limits::NO_LIMIT => "the store is full".to_owned(),
         b => format!("the store is full or {}", memory_text(b)),

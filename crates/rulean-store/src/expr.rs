@@ -491,17 +491,32 @@ impl AppMemo {
 }
 
 impl Nodes {
-    /// The bytes that the next node of `kind` adds when it makes the arrays or the table grow, or 0 if nothing grows. In the scratch tier, the arrays of one kind grow to about twice their size, so the estimate adds the current size of these arrays once more: the side records of 8 bytes and at most 16 bytes for a node. In the frozen tier, the measure counts the lengths of the arrays, so the growth of an array adds nothing (see `bytes`). The table doubles and writes each slot, so the estimate adds its current size in the two tiers.
+    /// The bytes that the next node of `kind` adds when it makes the arrays or the table grow, or 0 if nothing grows. In the scratch tier, the arrays of one kind grow to about twice their size, so the estimate adds the current size of these arrays once more: the side records of 8 bytes and at most 16 bytes for a node. In the frozen tier, the measure counts the lengths of the arrays, so the growth of an array adds nothing (see `bytes`). The table doubles and writes each slot, so the estimate adds its current size in the two tiers. A dense frozen table does not double at a load of 1/2, so the estimate is then the bytes of the new node.
     pub(crate) fn growth(&self, kind: Kind) -> usize {
         let sides = &self.sides[kind as usize];
         let mut extra: usize = 0;
         if !self.frozen && sides.len() >= sides.capacity() {
             extra = sides.capacity().saturating_mul(24);
         }
-        if (self.table.len() + 1) * 2 > self.table.capacity() {
+        if self.table.grows_with(self.table.len() + 1) {
             extra = extra.saturating_add(self.table.bytes());
+        } else if self.frozen && self.table.is_dense() {
+            // The table is dense only near the budget, so each node then counts its own bytes and its side record (spec perf/17.6).
+            extra = node_bytes(kind) + 8;
         }
         extra
+    }
+}
+
+/// The bytes of one node of `kind` in its array, without the side record (see `Nodes::bytes`).
+fn node_bytes(kind: Kind) -> usize {
+    match kind {
+        Kind::BVar | Kind::Sort => 4,
+        Kind::Lam => 16,
+        Kind::Pi => 16,
+        Kind::Let => 16,
+        Kind::Proj => 12,
+        _ => 8,
     }
 }
 
@@ -523,13 +538,26 @@ impl<B: Base> Store<B> {
     }
 
     /// True if a new node of `kind` in the tier of the next nodes does not make the store go over its budget. A caller that can do without the node, as the session does with a copy into the frozen tier, asks first, so the store does not become full.
-    pub fn room_for(&self, kind: Kind) -> bool {
+    pub fn room_for(&mut self, kind: Kind) -> bool {
         let tier = if self.use_scratch {
             Tier::Scratch
         } else {
+            self.fit_frozen_table();
             Tier::Frozen
         };
         !self.grow_over_budget(tier, kind)
+    }
+
+    /// Puts the frozen table in the dense mode if the next node makes it double and the doubling puts the store over its budget (spec perf/17.6). Then the table takes a load of up to 3/4 before the store is full.
+    fn fit_frozen_table(&mut self) {
+        let t = &self.exprs.table;
+        if self.max_bytes != usize::MAX
+            && !t.is_dense()
+            && t.grows_with(t.len() + 1)
+            && self.over_budget(t.bytes())
+        {
+            self.exprs.table.set_dense();
+        }
     }
 
     /// True if the next node of `kind` in `tier` makes the arrays or the table of the tier grow, and the store would then be over its budget.
@@ -747,6 +775,7 @@ impl<B: Base> Store<B> {
             }
         }
         let r = if !self.use_scratch {
+            self.fit_frozen_table();
             if self.grow_over_budget(Tier::Frozen, node.kind()) {
                 None
             } else {

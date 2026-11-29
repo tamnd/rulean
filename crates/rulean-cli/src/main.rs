@@ -50,6 +50,8 @@ commands:
   pack <INPUT> -o|--output <OUT.rlb>
                     write the binary format of an NDJSON export, which
                     `check` reads with less parse work
+                    --keep <name>: write only the declarations that this
+                    declaration needs, more than one is allowed
   version           print the version and the build facts
   help              print this text (also `--help` after a command)
 

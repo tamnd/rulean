@@ -4,6 +4,21 @@ All changes that a user can see are in this file. The format follows Keep a Chan
 
 ## [Unreleased]
 
+## [0.8.13] - 2026-11-29
+
+### Changed
+
+- Engine F is the default engine of `rulean check`, for conversion only. The inference of engine F runs only with `--engine F`, because row O6 of spec 05.7.3 has no lemma. `--engine R` gives engine R only (#277).
+- The engine R try before engine F has a limit of 32768 heartbeats and 262144 new terms. With the default engine, `rulean check` uses about as many instructions as engine R on Init and on Std, and 36 of the 42 perf tests are at most 6.0 G in place of 34 (#276, #277).
+- `term_walk` uses a small set that stays in the first level cache (#272).
+- The first check of engine F tests the same handle before the caches (#273).
+- Each session slot is one record, so a lookup reads one cache line (#274).
+- The report counts the confirmations of engine R for each rule pair of the confirm set (#275).
+
+### Documentation
+
+- The spec has the new sections perf/11.24 to perf/11.28 (#272, #273, #274, #275, #276, #277).
+
 ## [0.8.12] - 2026-11-28
 
 ### Changed
@@ -534,7 +549,8 @@ All changes that a user can see are in this file. The format follows Keep a Chan
 - `cargo xtask subset` checks that the core crates stay in the Aeneas subset of spec 10.6. `cargo xtask all` runs it.
 - The core crates declare `#![forbid(unsafe_code)]`.
 
-[Unreleased]: https://github.com/tamnd/rulean/compare/v0.8.12...HEAD
+[Unreleased]: https://github.com/tamnd/rulean/compare/v0.8.13...HEAD
+[0.8.13]: https://github.com/tamnd/rulean/compare/v0.8.12...v0.8.13
 [0.8.12]: https://github.com/tamnd/rulean/compare/v0.8.11...v0.8.12
 [0.8.11]: https://github.com/tamnd/rulean/compare/v0.8.10...v0.8.11
 [0.8.10]: https://github.com/tamnd/rulean/compare/v0.8.9...v0.8.10

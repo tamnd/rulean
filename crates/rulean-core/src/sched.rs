@@ -347,6 +347,7 @@ impl Checker {
         c.flags = main.flags;
         c.engine = main.engine;
         c.confirm_all = main.confirm_all;
+        c.f_infer_on = main.f_infer_on;
         c.trust_primitives = main.trust_primitives;
         c.max_depth = main.max_depth;
         c.nat_max = main.nat_max;

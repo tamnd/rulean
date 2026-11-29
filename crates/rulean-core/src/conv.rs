@@ -58,11 +58,11 @@ pub struct FStats {
 /// The largest number of nodes that `same_value` visits. The check runs at each step of `conv`, and a failed check on a deep value runs again on each part of it, so a large budget costs time. On the Init export of v4.36.0, engine F uses 458 G instructions with 16, 435 G with 64, 423 G with 256 and 417 G with 1024. On the 42 Arena perf tests, the budget 256 makes `magma-list-pair-n21` slower (113.4 G to 120.6 G instructions), and 1024 makes `church-numerals` slower (0.1 G to 1.7 G).
 const SAME_BUDGET: u32 = 64;
 
-/// The default of `Checker::r_first_beats`: the heartbeats of an engine R query before engine F (spec perf/11.23). Engine R answers most queries of Init in fewer steps than engine F, and engine F answers the hard queries. On the 42 Arena perf tests, a budget of 1024 with `R_INTERNS` 1024 makes `loop-unfolded-once` 17% faster and `proj-lazy-struct` 4 times faster, and no test more than 10% slower.
-pub const R_BUDGET: u64 = 1024;
+/// The default of `Checker::r_first_beats`: the heartbeats of an engine R query before engine F (spec perf/11.23). Engine R answers most queries of Init and Std in fewer instructions than engine F, and engine F answers the hard queries. With 1024, the try stopped on 157 queries of Std that engine R answers with at most 28,000 heartbeats, and engine R had to confirm 61 of the answers of engine F, so the default mode used 1.2 G more than engine R (spec perf/11.28).
+pub const R_BUDGET: u64 = 32768;
 
-/// The store interns of an engine R query before engine F. One heartbeat can copy a large term, as in the perf test `beta-ladder`, so the heartbeats alone do not bound the time of the query. On Std, 1024 stopped engine R on 3407 queries that engine R answers in fewer instructions than engine F, and engine F mode used 150.9 G in place of 142.8 G with 16384 (spec perf/11.27).
-const R_INTERNS: u64 = 16384;
+/// The store interns of an engine R query before engine F. One heartbeat can copy a large term, as in the perf test `beta-ladder`, so the heartbeats alone do not bound the time of the query. On Std, 1024 stopped engine R on 3407 queries that engine R answers in fewer instructions than engine F (spec perf/11.27). The confirmed queries of Std use at most 189,000 interns in engine R, so the limit is 262144 (spec perf/11.28).
+const R_INTERNS: u64 = 262144;
 
 /// The largest number of delta steps on the side of a taken branch in `conv_lazy_delta` (row O8 of spec 05.7.3).
 const TAKEN_STEPS: u32 = 32;

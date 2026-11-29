@@ -362,6 +362,7 @@ pub(crate) fn check_export(
     c.flags = prof.flags();
     c.trust_primitives = o.trust_primitives;
     c.engine = engine_of(o);
+    c.f_infer_on = f_infer_of(o);
     c.confirm_all = o.confirm_all;
     c.sess.on = !o.no_session;
     rep.engine = c.engine;
@@ -580,13 +581,18 @@ pub(crate) fn done(o: &Options, mut rep: Report, start: Instant) -> Run {
     }
 }
 
-/// The engine of the run. Engine R is the default in this version, because engine F is new and the Arena runs with `--confirm all` must first show no difference (spec 05.1). Spec 09.2 makes engine F the default later.
+/// The engine of the run. Engine F is the default (spec 09.2). The Arena runs with `--confirm all` show no difference, and the default mode uses about as many instructions as engine R on Init and on Std (spec perf/11.28). `--engine R` gives engine R only.
 pub(crate) fn engine_of(o: &Options) -> Engine {
-    if o.engine_set && !o.engine_r {
-        Engine::F
-    } else {
+    if o.engine_set && o.engine_r {
         Engine::R
+    } else {
+        Engine::F
     }
+}
+
+/// True if engine F inference runs (row O6 of spec 05.7.3). Row O6 has no lemma, so it runs only with `--engine F`, and the default engine uses engine F for conversion only (spec perf/11.28).
+pub(crate) fn f_infer_of(o: &Options) -> bool {
+    o.engine_set && !o.engine_r
 }
 
 /// The profile from `--profile`, or from the Lean version of the export (spec 05.2).
@@ -1066,7 +1072,10 @@ mod tests {
         let o = options(&strs(&["x", "--engine=R"])).expect("valid");
         assert_eq!(engine_of(&o), Engine::R);
         let o = options(&strs(&["x"])).expect("valid");
-        assert_eq!(engine_of(&o), Engine::R);
+        assert_eq!(engine_of(&o), Engine::F);
+        assert!(!f_infer_of(&o));
+        let o = options(&strs(&["x", "--engine", "F"])).expect("valid");
+        assert!(f_infer_of(&o));
         assert!(options(&strs(&["x", "--engine", "G"])).is_err());
         assert!(options(&strs(&["x", "--confirm", "some"])).is_err());
         assert!(

@@ -180,6 +180,10 @@ impl Checker {
             self.f_declined = n > F_R_ONLY;
             return false;
         }
+        // Without engine F inference, the walk still runs, so that the queries of a large value use engine R only, as with engine F inference.
+        if !self.f_infer_on {
+            return false;
+        }
         self.f_stats.infer += 1;
         let depth = self.depth;
         self.f_root();
@@ -211,7 +215,7 @@ impl Checker {
 
     /// The body of `f_check_type`. Engine F gives no fault, so the caller removes the free variables of engine F from the scope list.
     fn f_check_type_in(&mut self, ty: ExprId) -> bool {
-        if self.engine == Engine::R || self.bad() || self.va.full() {
+        if self.engine == Engine::R || !self.f_infer_on || self.bad() || self.va.full() {
             return false;
         }
         // Engine F checks only a deep type. Engine R checks the other types with fewer instructions. The type check does not set `f_declined` (spec perf/11.8, 11.19).

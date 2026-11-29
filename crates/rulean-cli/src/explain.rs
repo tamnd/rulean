@@ -118,6 +118,7 @@ fn explain_reader<R: BufRead>(
     c.flags = prof.flags();
     c.trust_primitives = o.trust_primitives;
     c.engine = check::engine_of(o);
+    c.f_infer_on = check::f_infer_of(o);
     c.confirm_all = o.confirm_all;
     for d in &export.decls {
         let n = check::name_text(&c, d.name());

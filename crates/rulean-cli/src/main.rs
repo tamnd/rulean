@@ -31,8 +31,8 @@ commands:
                     --max-memory <size>|none: the memory limit, for example 8G
                     (0.8 times the physical memory by default)
                     --timeout <time>: the wall time limit, for example 90s or 2h
-                    --threads <n>: the number of workers, 1 by default; each
-                    worker has its own copy of the store
+                    --threads <n>: the number of workers, 1 by default; the
+                    workers share the frozen store of the main checker
                     --axioms <list>|any: the axioms that a theorem can use, for
                     example std or std,A.b (any by default; exit 5 if not)
                     --session on|off: keep the caches across declarations

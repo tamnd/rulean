@@ -12,7 +12,7 @@
 # - olean: runs `rulean olean` on the oleans of the module, with a JSON report in WORK/out/olean.json.
 # - compare: runs olean_compare on the export and the oleans, with the output in WORK/out/compare.txt.
 #
-# The `lean`, `lake` and `leanexport` of Lean v4.36.0 must be on PATH. RULEAN is the rulean binary, and the default is target/release/rulean. COMPARE is the example olean_compare of rulean-olean, and the default is target/release/examples/olean_compare. THREADS is the number of threads of the checks, and the default is 1. Each worker has its own copy of the store, so more threads need more memory. The steps check, official, olean and compare write the output of GNU time into WORK/out, so the peak memory is in the output.
+# The `lean`, `lake` and `leanexport` of Lean v4.36.0 must be on PATH. RULEAN is the rulean binary, and the default is target/release/rulean. COMPARE is the example olean_compare of rulean-olean, and the default is target/release/examples/olean_compare. THREADS is the number of threads of the checks, and the default is 1. Each worker has its own nodes, names and levels in addition to the shared frozen store, so more threads need more memory. The steps check, official, olean and compare write the output of GNU time into WORK/out, so the peak memory is in the output.
 
 set -euo pipefail
 

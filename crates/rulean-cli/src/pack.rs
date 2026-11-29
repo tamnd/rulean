@@ -178,7 +178,7 @@ fn roots(d: &Decl) -> (Vec<ExprId>, Vec<NameId>) {
 
 /// The declarations that the names `keep` need, in the order of `decls`. A name that no declaration adds is an error. The quotient declarations stay in the file, because the checker adds the quotient once for the whole environment.
 fn closure(store: &Store, decls: &[Decl], keep: &[String]) -> Result<Vec<Decl>, String> {
-    let mut by_name: HashMap<Raw, usize> = HashMap::new();
+    let mut by_name: HashMap<u32, usize> = HashMap::new();
     let mut work: Vec<usize> = Vec::new();
     let mut found: HashSet<&str> = HashSet::new();
     for (i, d) in decls.iter().enumerate() {

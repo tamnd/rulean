@@ -61,8 +61,6 @@ pub trait Base {
     fn base_find(&self, node: Expr, h: u32, stats: &mut ProbeStats) -> (bool, Raw);
     /// The number of frozen nodes of each kind in the base.
     fn base_counts(&self) -> [usize; ids::KIND_COUNT];
-    /// A copy of the base with no frozen expressions.
-    fn base_parts(&self) -> Store;
 }
 
 /// No base. This is the default, and then the store has all its expressions.
@@ -85,9 +83,6 @@ impl Base for NoBase {
     }
     fn base_counts(&self) -> [usize; ids::KIND_COUNT] {
         [0; ids::KIND_COUNT]
-    }
-    fn base_parts(&self) -> Store {
-        Store::new()
     }
 }
 
@@ -190,12 +185,13 @@ impl Store {
 }
 
 impl<B: Base> Store<B> {
-    /// A store with the base `base`, which is a store with no base. The new store has a copy of the strings, the names, the levels, the level lists and the literals of the base, because they are a small part of a store, and no frozen expression of its own. The memory budget is the budget of the base.
-    pub fn with_base(base: B) -> Store<B> {
+    /// A store with the base `base`, which is a store with no base. `b` is the copy of the base with no expressions (`without_exprs`). The new store has the strings, the names, the levels, the level lists and the literals of `b`, because they are a small part of a store, and no frozen expression of its own. The memory budget is the budget of the base.
+    ///
+    /// The caller gives the copy, and the trait `Base` does not make it, because a function of the trait that gives a `Store` makes the trait and the type mutually recursive, and the extraction of spec 10.6 does not accept such a group.
+    pub fn with_base(base: B, b: Store) -> Store<B> {
         if !base.shared() {
             return Store::empty_with(base);
         }
-        let b = base.base_parts();
         let blen = base.base_counts();
         Store {
             str_bytes: b.str_bytes,

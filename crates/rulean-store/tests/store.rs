@@ -424,9 +424,6 @@ impl rulean_store::Base for On<'_> {
     fn base_counts(&self) -> [usize; rulean_store::ids::KIND_COUNT] {
         self.0.frozen_counts()
     }
-    fn base_parts(&self) -> Store {
-        self.0.without_exprs()
-    }
 }
 
 #[test]
@@ -438,7 +435,7 @@ fn a_store_on_a_base_shares_the_frozen_nodes() {
     let b0 = main.mk_bvar(0);
     let a = main.mk_app(c, b0);
     let base_apps = main.expr_count(Kind::App);
-    let mut w = Store::with_base(On(&main));
+    let mut w = Store::with_base(On(&main), main.without_exprs());
     // A node of the base has the same handle in the worker.
     assert_eq!(w.mk_bvar(0), b0);
     assert_eq!(w.mk_app(c, b0), a);

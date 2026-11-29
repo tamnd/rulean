@@ -524,9 +524,6 @@ impl Base for Shared<'_> {
     fn base_counts(&self) -> [usize; KIND_COUNT] {
         self.0.frozen_counts()
     }
-    fn base_parts(&self) -> Store {
-        self.0.without_exprs()
-    }
 }
 
 /// A worker of the check stage. Its store has the store of the main checker as its base.
@@ -550,7 +547,13 @@ fn check_parallel(o: &Options, c: &mut Checker, ds: &[Decl], rep: &mut Report) {
         o.threads,
         STACK_BYTES,
         &order,
-        || Checker::worker(Store::with_base(Shared(&main.st)), main.env.clone(), main),
+        || {
+            Checker::worker(
+                Store::with_base(Shared(&main.st), main.st.without_exprs()),
+                main.env.clone(),
+                main,
+            )
+        },
         |w: &mut Worker, k| {
             publish(w);
             let r = w.run_job(&plan, ds, k);

@@ -26,6 +26,8 @@ commands:
                     --trust-primitives-by-name: keep the extensions on a pin mismatch
                     --engine F|R: engine F first with engine F inference, or engine R
                     only (by default, engine F for conversion only)
+                    --engine V: engine V tries each check first (experimental);
+                    the other engine checks each declaration that V declines
                     --confirm default|all: the queries where engine R confirms engine F
                     --parse-only: parse the export and check nothing
                     --max-memory <size>|none: the memory limit, for example 8G

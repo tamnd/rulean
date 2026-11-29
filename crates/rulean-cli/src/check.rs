@@ -41,6 +41,8 @@ pub struct Options {
     pub engine_r: bool,
     /// `--engine` was given.
     pub engine_set: bool,
+    /// `--engine V`: engine V tries each check first, and the default engine checks each declaration that engine V does not accept (spec perf/19).
+    pub engine_v: bool,
     /// `--confirm all`.
     pub confirm_all: bool,
     /// `--session off`: clear all caches at each declaration, as the official kernel does.
@@ -123,11 +125,17 @@ pub fn parse(args: &[String], olean: bool) -> Result<Options, String> {
             o.trust_primitives = true;
         } else if is_option(a, "--engine") {
             match value("--engine", a, &mut it)?.as_str() {
-                "F" => o.engine_r = false,
-                "R" => o.engine_r = true,
+                "F" => {
+                    o.engine_r = false;
+                    o.engine_set = true;
+                }
+                "R" => {
+                    o.engine_r = true;
+                    o.engine_set = true;
+                }
+                "V" => o.engine_v = true,
                 v => return Err(format!("unknown engine `{v}`")),
             }
-            o.engine_set = true;
         } else if is_option(a, "--confirm") {
             match value("--confirm", a, &mut it)?.as_str() {
                 "default" => o.confirm_all = false,
@@ -367,6 +375,7 @@ pub(crate) fn check_export(
     c.trust_primitives = o.trust_primitives;
     c.engine = engine_of(o);
     c.f_infer_on = f_infer_of(o);
+    c.v_on = o.engine_v;
     c.confirm_all = o.confirm_all;
     c.sess.on = !o.no_session;
     rep.engine = c.engine;
@@ -425,6 +434,7 @@ fn check_sequential(o: &Options, c: &mut Checker, ds: &[Decl], rep: &mut Report)
         rep.slowest.push((name_text(c, ds[i].name()), us));
     }
     rep.f_stats = c.f_stats;
+    rep.v_stats = c.vs.stats;
     rep.steps = c.steps;
     rep.interns = c.st.interns();
     rep.probes = c.st.probe_stats();
@@ -588,6 +598,7 @@ fn check_parallel(o: &Options, c: &mut Checker, ds: &[Decl], rep: &mut Report) {
     c.env.set_cut(u32::MAX);
     t.finish(rep);
     rep.f_stats = out.f_stats;
+    rep.v_stats = out.v_stats;
     rep.steps = c.steps + out.steps;
     rep.interns = c.st.interns() + out.interns;
     let (a, b) = (c.st.probe_stats(), out.probes);
@@ -1199,6 +1210,13 @@ mod tests {
         let o = options(&strs(&["x", "--engine", "F"])).expect("valid");
         assert!(f_infer_of(&o));
         assert!(options(&strs(&["x", "--engine", "G"])).is_err());
+        // Engine V does not change the engine that checks a declaration that engine V declines.
+        let o = options(&strs(&["x", "--engine", "V"])).expect("valid");
+        assert!(o.engine_v);
+        assert_eq!(engine_of(&o), Engine::F);
+        let o = options(&strs(&["x", "--engine", "V", "--engine", "R"])).expect("valid");
+        assert!(o.engine_v);
+        assert_eq!(engine_of(&o), Engine::R);
         assert!(options(&strs(&["x", "--confirm", "some"])).is_err());
         assert!(
             options(&strs(&["x", "--session=off"]))

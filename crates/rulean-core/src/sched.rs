@@ -16,6 +16,7 @@ use crate::conv::FStats;
 use crate::env::{ConstInfo, ConstKind, Env};
 use crate::session::SessionStats;
 use crate::tc::{Checker, Fault};
+use crate::veval::VStats;
 
 /// The number of jobs that the check stage aims at. A fixed number keeps the job list the same for each thread count.
 pub const JOB_COUNT: u64 = 256;
@@ -79,6 +80,8 @@ pub struct JobResult {
     pub failed: Option<(u32, Fault)>,
     /// The counts of engine F in the job.
     pub f_stats: FStats,
+    /// The counts of engine V in the job.
+    pub v_stats: VStats,
     /// The counts of the session in the job.
     pub s_stats: SessionStats,
     /// The number of entries in the session of the worker at the end of the job.
@@ -101,6 +104,7 @@ pub struct Outcome {
     /// The first rejected declaration in input order, and its fault.
     pub failed: Option<(u32, Fault)>,
     pub f_stats: FStats,
+    pub v_stats: VStats,
     pub s_stats: SessionStats,
     /// The calls of `enter` in all jobs.
     pub steps: u64,
@@ -349,6 +353,7 @@ impl<B: Base> Checker<NoSource, B> {
         c.engine = main.engine;
         c.confirm_all = main.confirm_all;
         c.f_infer_on = main.f_infer_on;
+        c.v_on = main.v_on;
         c.trust_primitives = main.trust_primitives;
         c.max_depth = main.max_depth;
         c.nat_max = main.nat_max;
@@ -365,6 +370,7 @@ impl<B: Base> Checker<NoSource, B> {
     /// Runs job `k` of the plan, and stops at the first rejected declaration of the job. The session of the worker stays from one job to the next. The stamp rule (spec 08.4) lets a check use only the entries with a stamp at or below its cut, so an entry of a later job is not used.
     pub fn run_job(&mut self, plan: &Plan, ds: &[Decl], k: usize) -> JobResult {
         self.f_stats = FStats::default();
+        self.vs.stats = VStats::default();
         self.sess.stats = SessionStats::default();
         let start = self.steps;
         let start_interns = self.st.interns();
@@ -379,6 +385,11 @@ impl<B: Base> Checker<NoSource, B> {
                 self.pin_off = s.pin_off;
                 self.sess.clear();
             }
+            if s.cut < self.vs.cut_hi {
+                // A fact of engine V can name a constant after the cut, so the state of engine V does not go to an earlier cut (spec perf/19.9).
+                self.vs.reset();
+            }
+            self.vs.cut_hi = s.cut;
             self.env.set_cut(s.cut);
             match self.add_decl(&ds[s.decl as usize]) {
                 Some(f) => {
@@ -389,6 +400,7 @@ impl<B: Base> Checker<NoSource, B> {
             }
         }
         r.f_stats = self.f_stats;
+        r.v_stats = self.vs.stats;
         r.s_stats = self.sess.stats;
         r.s_entries = self.sess.len() as u64;
         r.full = self.st.is_full();
@@ -470,6 +482,7 @@ pub fn merge(plan: &Plan, results: &[JobResult], n: u32) -> Outcome {
     while k < results.len() {
         let r = &results[k];
         add_f(&mut o.f_stats, &r.f_stats);
+        o.v_stats.add(&r.v_stats);
         add_s(&mut o.s_stats, &r.s_stats);
         o.steps += r.steps;
         o.interns += r.interns;

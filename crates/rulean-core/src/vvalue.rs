@@ -495,6 +495,25 @@ impl VArena {
         self.spines[sp.0 as usize].prefix
     }
 
+    /// Adds the arguments of `sp` at the end of `out`, the first argument first. It gives the number of arguments.
+    pub fn spine_push_args(&self, sp: VSpine, out: &mut Vec<VId>) -> usize {
+        let b = out.len();
+        let n = self.spine_len(sp) as usize;
+        let mut i = 0;
+        while i < n {
+            out.push(VId::NONE);
+            i += 1;
+        }
+        let mut s = sp;
+        let mut k = n;
+        while k > 0 {
+            k -= 1;
+            out[b + k] = self.spines[s.0 as usize].arg;
+            s = self.spines[s.0 as usize].prefix;
+        }
+        n
+    }
+
     /// Writes the arguments of `sp` into `out`, the first argument first. `out` is made empty first.
     pub fn spine_args(&self, sp: VSpine, out: &mut Vec<VId>) {
         out.truncate(0);

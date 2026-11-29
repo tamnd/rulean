@@ -5,6 +5,8 @@
 use std::collections::BTreeSet;
 use std::io::BufRead;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{SyncSender, sync_channel};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use rulean_core::axioms::Axioms;
@@ -808,20 +810,43 @@ pub(crate) fn read_export<R: BufRead>(
     Ok((s.end(tail), rd.finish()))
 }
 
-/// A `BufRead` that puts each byte of the input into a SHA-256 digest once, when the byte first comes into the buffer. So the digest gets large parts of the input, not one line at a time.
+/// The size of a batch of input bytes that `Hashed` gives to the hash thread.
+const HASH_BATCH: usize = 1 << 20;
+
+/// The channel to the hash thread of `Hashed`, and the thread, which gives the digest.
+type HashThread = (SyncSender<Vec<u8>>, JoinHandle<[u8; 32]>);
+
+/// A `BufRead` that puts each byte of the input into a SHA-256 digest once, when the byte first comes into the buffer. A second thread computes the digest, so the hash is not on the path of the parse (spec perf/14.1). The bytes go to that thread in batches of `HASH_BATCH` bytes. If the thread does not start, the digest is computed on this thread.
 struct Hashed<R> {
     input: R,
+    /// The digest, if the hash thread did not start.
     hasher: Sha256,
     /// The number of bytes at the start of the buffer of `input` that are in the digest.
     seen: usize,
+    /// The bytes that are not yet sent to the hash thread.
+    pending: Vec<u8>,
+    /// The channel to the hash thread, and the thread, which gives the digest.
+    thread: Option<HashThread>,
 }
 
 impl<R: BufRead> Hashed<R> {
     fn new(input: R) -> Hashed<R> {
+        let (tx, rx) = sync_channel::<Vec<u8>>(4);
+        let t = std::thread::Builder::new()
+            .name("rulean-sha".to_owned())
+            .spawn(move || {
+                let mut h = Sha256::new();
+                while let Ok(b) = rx.recv() {
+                    h.update(&b);
+                }
+                h.finish()
+            });
         Hashed {
             input,
             hasher: Sha256::new(),
             seen: 0,
+            pending: Vec::new(),
+            thread: t.ok().map(|t| (tx, t)),
         }
     }
 
@@ -829,7 +854,12 @@ impl<R: BufRead> Hashed<R> {
     fn fill(&mut self) -> std::io::Result<&[u8]> {
         let avail = self.input.fill_buf()?;
         if avail.len() > self.seen {
-            self.hasher.update(&avail[self.seen..]);
+            hash_part(
+                &mut self.hasher,
+                &mut self.pending,
+                &self.thread,
+                &avail[self.seen..],
+            );
             self.seen = avail.len();
         }
         Ok(avail)
@@ -842,8 +872,35 @@ impl<R: BufRead> Hashed<R> {
     }
 
     /// The digest of the input.
-    fn finish(&self) -> [u8; 32] {
-        self.hasher.finish()
+    fn finish(&mut self) -> [u8; 32] {
+        match self.thread.take() {
+            None => self.hasher.finish(),
+            Some((tx, t)) => {
+                let last = std::mem::take(&mut self.pending);
+                if !last.is_empty() {
+                    tx.send(last).expect("the hash thread stopped");
+                }
+                drop(tx);
+                t.join().expect("the hash thread stopped")
+            }
+        }
+    }
+}
+
+/// Puts `b` into the digest: into `hasher` if there is no hash thread, or else into the batch `pending`. A full batch goes to the hash thread. If the hash thread stopped, the send fails, and `Hashed::finish` reports the stop when it joins the thread.
+fn hash_part(hasher: &mut Sha256, pending: &mut Vec<u8>, thread: &Option<HashThread>, b: &[u8]) {
+    match thread {
+        None => hasher.update(b),
+        Some((tx, _)) => {
+            if pending.capacity() == 0 {
+                pending.reserve(HASH_BATCH);
+            }
+            pending.extend_from_slice(b);
+            if pending.len() >= HASH_BATCH {
+                let full = std::mem::take(pending);
+                let _ = tx.send(full);
+            }
+        }
     }
 }
 

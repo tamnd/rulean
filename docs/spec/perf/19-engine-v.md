@@ -1,0 +1,178 @@
+# 19. Engine V: values from the start to the end of a check
+
+This section gives the design of engine V, a new engine that checks a declaration with values only. It follows from the gap of section 18. The design takes the parts that the fastest rivals share, and it puts them in the core crates of rulean, inside the Aeneas subset.
+
+## 19.1 Why a new engine
+
+Section 18 gives three facts.
+
+1. rulean uses 81.0 G on `init`, and the target is 23.7 G. nano-lean and gruszka use about 25 G.
+2. The value core of nano-lean uses 25.4 G on `init`, and its term core uses 140.2 G, with the same parse and the same session. So the method of the check gives a factor of 5.5.
+3. Engine R uses about 72 G after the parse. Sections 12.8 and 12.9 show that the construction of terms is about half of the check, and that no single change of engine R removes more than about 18% of its interns.
+
+Engine F does not close the gap either. Engine F makes values, but each value is new, a closure keeps all of its environment, and engine R does the inference and most of the queries (12.2, 12.8). Section 12.8 shows that one part of the rival design alone (shared spines and environments) makes engine F slower. The parts work only together: shared values are useful only if the environments are pruned, and the memos are useful only if the values are shared.
+
+So engine V is a new engine with all the parts from the start. It does not replace engine R. Engine R stays the reference engine, and it checks each declaration that engine V does not accept.
+
+## 19.2 The principles
+
+Each principle is in nano-lean (5cd4a25, `src/value_checker`) or in gruszka (edd7d47), or in both.
+
+| Number | Principle | nano-lean | gruszka |
+|---|---|---|---|
+| V-a | The check makes no terms. The inference returns values. A read-back to a term is not necessary. | yes | yes |
+| V-b | Each value is hash-consed when it is made. The hash uses the handles of the children, so it is O(1). Two equal values have the same handle. | yes | yes |
+| V-c | A closure keeps only the entries of its environment that its body reads. An entry that the body does not read is a hole. | yes, a 32-bit mask | yes, a mask |
+| V-d | Each value has memo slots for its weak head normal form, its form without delta, its unfolding and its type. | yes | yes |
+| V-e | `eval` has a memo at the key (term, environment, level substitution). | yes | no |
+| V-f | The value of the body of a definition is made once for each (constant, levels). The right side of a recursor rule is made once for each (recursor, rule, levels). | yes | yes |
+| V-g | The locals of binders are canonical for each (depth, domain). So a value under a binder is the same value in each declaration that makes it, and the memos are valid across declarations. | yes | yes |
+| V-h | A session keeps the values and the memos across declarations. It is reset when it is larger than a limit. | 64 MiB | 8 MiB |
+| V-i | The equality has a cache with the two results. Before a full comparison of two applications of the same head, a probe with a budget compares the arguments. | yes, 16384 and 1024 steps | yes, 256 steps, last argument first |
+| V-j | The type of a lambda is a pi type with a typed closure. The application of a typed closure to a value infers the type of the body under that value. So the inference never abstracts a local. | yes | no |
+
+## 19.3 The values
+
+The values are in one arena for each worker. A handle is a `u32` index. The arena has no Rust closures, no `dyn`, no `Rc` and no `Cell`, so it is in the subset (spec 10.6). A memo slot is an entry of a side array with the same index as the value, so a write of a memo is a write of a `Vec` element.
+
+| Kind | Fields |
+|---|---|
+| `Sort` | a level |
+| `Pi` | the domain value, a closure |
+| `Lam` | the domain value, a closure |
+| `Neu` | a head, a spine |
+| `Nat` | a small number in the node, or the handle of a large number |
+| `Str` | the handle of a string |
+| `Hole` | none. It is the value of an entry that no body reads. A read of a hole is a fault of engine V, and engine V then declines the declaration. |
+
+A head is a local, a constant with its levels, or a stuck projection.
+
+| Head | Fields |
+|---|---|
+| `Local` | the depth, the type value, and for a `let` the value |
+| `Const` | the name, the level list |
+| `Proj` | the structure name, the field index, the value of the structure |
+
+A closure is the tuple (body term, environment, level substitution, typed). A spine is a hash-consed list of argument values. An environment is a hash-consed list of values, where bound variable 0 is the head of the list.
+
+A level substitution has a handle. The handle 0 is the identity. `eval` of a `Sort` or a `Const` applies the substitution to the levels with a memo at (level, substitution), so the instantiation of the levels of a constant makes no term.
+
+The hash-cons tables use `rulean_store::Table`. The hash of a node mixes the kind and the handles of its fields, so a hash costs a fixed number of instructions.
+
+## 19.4 Evaluation
+
+`eval(term, env, sub)` gives a value. It reads the memo at (term, env, sub) first. The memo is a direct-mapped table with 2^20 entries, so it can lose an entry but it has no walk.
+
+| Term | Value |
+|---|---|
+| `BVar i` | entry `i` of `env` |
+| `Sort l` | `Sort` of `l` under `sub` |
+| `Const c ls` | `Neu(Const c (ls under sub), [])`. Delta is not done here. |
+| `App f a` | `apply(eval f, eval a)`. If the head of `f` is a lambda whose body does not read its variable, the argument is a hole, and `a` is not evaluated. |
+| `Lam` and `Pi` | the domain value and a closure. The environment of the closure is pruned (19.5). |
+| `Let x t v b` | `eval b` with `eval v` at the head of `env`, or a hole if `b` does not read `x` |
+| `Lit` | a `Nat` or a `Str` value |
+| `Proj s i e` | the field `i` if `eval e` is an application of the constructor, or a stuck `Proj` head |
+
+`apply(f, a)` on a lambda evaluates the body of the closure with `a` at the head of its environment. `apply` on a neutral value adds `a` to the spine. `apply` on another value gets the weak head normal form of `f` first.
+
+## 19.5 Pruned environments
+
+A closure keeps only the entries of its environment that its body reads. The mask of a term is the set of the loose bound variables of the term below 64, as a 64-bit word. A term with a loose bound variable at 64 or more keeps its full environment.
+
+The mask is not stored in the expression store, because the frozen tier of Mathlib has 268 M nodes, and 8 more bytes for each node is about 2 GiB. Engine V keeps the masks of the binder bodies that it reads in a direct-mapped table of the session at the key of the body term. A miss computes the mask with a walk of the body that stops at the loose range, which the store already keeps for each node (`loose_range`).
+
+The pruned environment has the same length as the loose range of the body. Each entry that the mask does not have is a hole. So the indices of the body do not change, and two closures that read the same values have the same environment handle.
+
+## 19.6 Inference
+
+`infer(term, env, sub, depth)` gives the type of the term as a value. It has two modes, as the C++ kernel has. The check mode checks each part of the term. The infer mode only computes the type, and it uses the memo at (term, env, sub).
+
+| Term | Type |
+|---|---|
+| `BVar i` | the type of entry `i` |
+| `Sort l` | `Sort (succ l)` under `sub` |
+| `Const c ls` | the type of `c` evaluated with the substitution of `ls`. The check mode tests the count of levels. The value is made once for each (constant, levels). |
+| `App f a1 ... an` | the type `t` of `f`. For each `ai`, the weak head normal form of `t` is a `Pi` with domain `A`. The check mode tests that the type of `ai` is equal to `A`. Then `t` is the closure applied to `eval ai`, or to a hole if the codomain does not read its variable. |
+| `Lam x A b` | `Pi(eval A, typed closure of b)`. The check mode checks that `A` is a type, and it checks `b` with the canonical local of (depth, `eval A`). |
+| `Pi x A b` | `Sort (imax s1 s2)`, where `s1` is the sort of `A` and `s2` is the sort of `b` under the canonical local |
+| `Let x t v b` | the type of `b` with `eval v` at the head of `env`. The check mode tests that the type of `v` is equal to `eval t`. |
+| `Lit` | the constant `Nat` or `String` |
+| `Proj s i e` | the type of the field `i` of the constructor of `s`, with the parameters of the type of `e` and the projections of `e` before `i` |
+
+The application of a typed closure to a value `w` gives the type of the body with `w` at the head of the environment, in the infer mode. In a comparison of two pi types, both sides get the same canonical local, so the infer memo finds the type that the check mode computed.
+
+The type of a value (for proof irrelevance, structure eta and the unit-like rule) uses the memo slot of the value. A local has its type in the head. A constant has the type of 19.6. A spine applies the pi type of the head to the arguments.
+
+## 19.7 Reduction
+
+`whnf_core(v)` does beta, the projection of a constructor, the iota step of a recursor, the steps of `Quot.lift` and `Quot.ind`, and the unfold of a `let` local at the head. `whnf(v)` also does delta and the extensions of `Nat` and `String`. Each result goes into the memo slot of the value and of each value on the way.
+
+- Delta: the unfolding of `Neu(Const c ls, args)` is `apply(body value of (c, ls), args)`. The body value is made once for each (constant, levels) in the session.
+- Iota: the major premise gets its weak head normal form. If it is a constructor application, the right side of the rule is made once for each (recursor, rule, levels), and it is applied to the parameters, the motives, the minor premises and the fields. A `Nat` literal is a constructor application for this step. Structure eta for a recursor and the K rule are as in engine R.
+- `Nat` and `String`: the binary operations of `Nat` on two literals use `rulean-nat`, with the same rules as engine R (spec 05.5). A `String` literal is a constructor application only where a step needs it.
+
+## 19.8 Equality
+
+`eq(a, b, depth)` gives true, false or unknown.
+
+1. If `a` and `b` are the same handle, the result is true.
+2. The cache of the session has the pair (smaller handle, larger handle) with the result true or false. A pair under a local is valid in each context, because the locals are canonical (19.9).
+3. Both sides get `whnf_core`. Two sorts compare their levels. Two pi types or two lambdas compare the domains, and then the closures under the canonical local of (depth, domain).
+4. Proof irrelevance: if the type of `a` is a proposition, the result is the equality of the types.
+5. Lazy delta: the side with the larger definitional height unfolds first, as in engine R. Two applications of the same constant first compare the levels and the arguments with a probe. The probe compares the arguments from the last to the first, with a budget of steps. If the probe finds that the arguments are equal, the result is true. If the budget is used, the unfold goes on.
+6. Eta, structure eta, the unit-like rule and the `Nat` and `String` literal rules are as in engine R.
+
+Engine V does not reject a declaration. If the value check of engine V does not give true, engine R checks the declaration again, as it does after engine F today (`f_check_value`). So a gap or a bug in the completeness of engine V costs time, but it does not change a verdict. A bug in the soundness of engine V can change a verdict, so the tests of 19.12 run engine R after each accept of engine V.
+
+## 19.9 The session
+
+The arena, the tables and the memos are kept across declarations. A fact of engine V is a fact about values. A value mentions only constants of the environment, which only grows, and canonical locals, whose type is in the value. So a fact stays true in a later declaration, and no fact needs the stamp of a declaration. Level parameters are names, and a fact with a level parameter is true for each level, so it is also true in a later declaration with the same names.
+
+The session is reset when the arena is larger than a limit. The first limit is 64 MiB, as in nano-lean, and the PR of the session measures other limits (18.4 shows that nano-lean gains 10% with 4096 MiB). Each worker has its own session, so the threads share no mutable state.
+
+## 19.10 Limits
+
+- A declaration has a budget of values. When engine V uses the budget, it declines, and engine R checks the declaration.
+- Engine V counts heartbeats as engine R does, so that the rule of spec 09.6.4 can be measured. If engine V uses the heartbeats of the declaration, it declines.
+- The depth of the recursion has the limit of engine R (`max_rec_depth`).
+- Inductive types, quotients and the checks of the names stay in engine R. They are a small part of the time [U for Mathlib].
+
+## 19.11 The place in the code
+
+Engine V is in `rulean-core`, in new modules: `vvalue.rs` (the arena, the tables and the memos), `veval.rs`, `vinfer.rs`, `vwhnf.rs`, `vdefeq.rs` and `vcheck.rs`. The checker gets one new field for the arena of engine V. `check_constant_val` and `check_value` call engine V first when the engine is V, in the same way as they call engine F inference today. The CLI gets `--engine V`. The default engine does not change until engine V is faster on the gates of 19.13.
+
+## 19.12 Tests
+
+- Unit tests for each module, on small terms.
+- The 225 Arena tests and the 28 exports of `allcheck` with `--engine V`. Each verdict must be the expected verdict.
+- `--engine V --confirm all`: engine R checks each declaration that engine V accepts. The count of disagreements must be 0 on the Arena tests and on `init` and `std`.
+- The report gives the counters of engine V: the declarations that it accepts and declines, the hits of each memo, the values, and the resets of the session.
+
+## 19.13 Gates
+
+Engine V becomes the default engine of `rulean check` only if all of these are true (measured with `scripts/rivals.sh` as in 18.1):
+
+| Gate | Target |
+|---|---|
+| V-G1 | each Arena test gives the expected verdict, and `--confirm all` gives 0 disagreements |
+| V-G2 | `init` with the default engine is faster than 81.0 G |
+| V-G3 | the sum of the 44 perf tests is less than 199.0 G |
+| V-G4 | `std` is faster than 144.3 G |
+
+The goal of section 18.5 stays: at most 23.7 G on `init`, 36.4 G on `std` and 100.0 G on the perf set. The parse (8.7 G on `init`) must also go to at most 3 G for the goal on `init`, and that is a step after engine V.
+
+## 19.14 The order of the work
+
+| Step | Content | Measure |
+|---|---|---|
+| V1 | the arena of values, the hash-cons tables, the memo arrays, the level substitutions and the canonical locals, with unit tests | unit tests |
+| V2 | `eval`, `apply`, the pruned environments and the eval memo | unit tests, values for each term |
+| V3 | the inference in the two modes, with an equality that has only steps 1 to 3 of 19.8, behind `--engine V` | the share of the declarations of `init` that engine V accepts |
+| V4 | `whnf_core` and `whnf`: delta, iota, projections, quotients, `Nat` and `String` | the share of accepts, the instructions on `init` |
+| V5 | the full equality: the cache, proof irrelevance, lazy delta with the probe, eta, structure eta, the unit-like rule | the share of accepts, the perf set |
+| V6 | the session across declarations and its limit | `init`, `std` and the perf set against the limit |
+| V7 | the profile of `init` with engine V, and the changes that it shows | `init`, `std`, the perf set |
+| V8 | the decision on the default engine with the gates of 19.13 | the gates |
+
+Each step is a PR. A step that makes the default engine slower is not merged. Before V8, engine V runs only with `--engine V`, so the default verdicts and counts do not change.

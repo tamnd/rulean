@@ -27,6 +27,8 @@ rulean must be at least 10 times faster than each popular Lean 4 kernel on the s
 | 15-f-budget.md | the cause of the memory failure of Mathlib with the default engine, and the budget for the engine R steps of engine F |
 | 16-memory-measure.md | the cause of the second memory failure of Mathlib, and the measure of the frozen tier by the lengths of its arrays |
 | 17-handle-codes.md | the cause of the third failure of Mathlib, and the 6 free codes of the kind field of a handle as more blocks of `App` |
+| 18-rival-bench.md | a benchmark of rulean and 7 other kernels on the same machine, the local targets, and the gap to the goal |
+| 19-engine-v.md | engine V, which checks with shared values, pruned environments and memos in the values, its gates and the order of the work |
 
 ## Rules for this part
 

@@ -537,7 +537,7 @@ fn check_parallel(o: &Options, c: &mut Checker, ds: &[Decl], rep: &mut Report) {
     let plan = c.plan(ds);
     let order = rulean_pool::largest_first(&plan.costs);
     let main: &Checker = c;
-    // The main checker and the workers share one budget. Each worker has a copy of the store, so the copies count too. The core has no shared state, so the total is here: before and after each job, a worker adds the change of its memory to the total and reads the memory of the others.
+    // The main checker and the workers share one budget. Each worker has the frozen store of the main checker as its base and a copy of the names and the levels (spec perf/13.2), so the own parts of the workers count too. The core has no shared state, so the total is here: before and after each job, a worker adds the change of its memory to the total and reads the memory of the others.
     let total = AtomicUsize::new(main.memory() + main.mem_others);
     let publish = |w: &mut Worker| {
         let m = w.memory();

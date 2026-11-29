@@ -44,7 +44,7 @@ Goal: the in-process kernel uses engine F and has no checks again (06), and the 
 3. Engine F in-process, with calibration 2 of spec 09.6.4 done again (06.3).
 4. The mirror converts a constant only at its first lookup (06.4).
 5. The workers of the check stage share one frozen store, with no copy of the environment (spec 08.3).
-6. The jobs of the check stage follow the dependency graph, so a long declaration does not wait at the end of a job list [U for the gain].
+6. The jobs of the check stage follow the dependency graph, so a long declaration does not wait at the end of a job list [U for the gain]. Section 14 measures it: the end of the job list costs 0.7% on Init, so this step has no implementation. The overlap of the add stage and the check stage (14.3) is a step after M10.
 
 Exit: on the dual-kernel build of Mathlib, the rulean kernel time is at most the C++ kernel time (3829 s), and the checks again use 0 s. The Mathlib run of the Arena workflow gives a wall time of at most 2 times the wall time of nanoda (754 s).
 

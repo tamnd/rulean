@@ -1,0 +1,635 @@
+//! The value arena of engine V (spec perf/19.3).
+//!
+//! Each value, environment, spine and level substitution is hash-consed when it is made. The hash of a node mixes its kind and the handles of its fields, which are already hash-consed, so a hash costs a fixed number of steps, and two equal nodes have the same handle. The memo slots of a value are entries of side arrays with the index of the value.
+//!
+//! A local is a neutral value with a `Local` head: its depth, its type and, for a `let`, its value. Because a local is hash-consed like each other value, the local of a depth and a type is the same value in each declaration (spec perf/19.9).
+//!
+//! The arena keeps its nodes across declarations. `reset` removes all nodes, and the session calls it when the arena is larger than its limit.
+
+use alloc::vec::Vec;
+use rulean_store::hash;
+use rulean_store::ids::Raw;
+use rulean_store::table::{Probe, Table};
+use rulean_store::{ExprId, LevelId, LevelListId, Literal, NameId};
+
+/// A handle to a value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct VId(pub u32);
+
+impl VId {
+    /// No value. A memo slot with no result and a local with no `let` value have it.
+    pub const NONE: VId = VId(u32::MAX);
+}
+
+/// A handle to an environment. Bound variable 0 is the head of the list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct VEnv(pub u32);
+
+impl VEnv {
+    /// The empty environment.
+    pub const NIL: VEnv = VEnv(u32::MAX);
+}
+
+/// A handle to a spine. The last argument is the head of the list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct VSpine(pub u32);
+
+impl VSpine {
+    /// The empty spine.
+    pub const NIL: VSpine = VSpine(u32::MAX);
+}
+
+/// A handle to a level substitution: the level parameters of a constant and a list of levels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct VSub(pub u32);
+
+impl VSub {
+    /// The identity substitution, for the levels of the declaration that is checked.
+    pub const ID: VSub = VSub(0);
+}
+
+/// The head of a neutral value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VHead {
+    /// A local: its depth, its type, and its value for a `let` or `VId::NONE`.
+    Local(u32, VId, VId),
+    /// A constant with its levels. The constant can unfold, because delta is a step of `whnf`.
+    Const(NameId, LevelListId),
+    /// A stuck projection: the structure name, the field index and the value of the structure.
+    Proj(NameId, u32, VId),
+}
+
+/// A closure: the body of a binder, the pruned environment of the body, and the level substitution. A typed closure gives the type of the body, not its value (spec perf/19.6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VClo {
+    pub body: ExprId,
+    pub env: VEnv,
+    pub sub: VSub,
+    pub typed: bool,
+}
+
+/// A value (spec perf/19.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VNode {
+    Sort(LevelId),
+    /// A pi type: the domain and the codomain.
+    Pi(VId, VClo),
+    /// A lambda: the domain and the body.
+    Lam(VId, VClo),
+    /// A neutral value: a head and its arguments.
+    Neu(VHead, VSpine),
+    /// A `Nat` literal below 2^63: the low and the high 32 bits.
+    Small(u32, u32),
+    /// A `Nat` literal of 2^63 or more, or a `String` literal.
+    Lit(Literal),
+    /// A term that is not evaluated yet, with its environment and its level substitution. The domain of a lambda has this form. Its value is `eval` of the three fields.
+    Susp(ExprId, VEnv, VSub),
+    /// An entry of an environment that no body reads. A read of a hole is a fault.
+    Hole,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct EnvNode {
+    head: VId,
+    tail: VEnv,
+    len: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SpineNode {
+    arg: VId,
+    prefix: VSpine,
+    len: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SubNode {
+    cnst: NameId,
+    levels: LevelListId,
+}
+
+/// The number of nodes in each array of the arena.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VCounts {
+    pub values: usize,
+    pub envs: usize,
+    pub spines: usize,
+    pub subs: usize,
+}
+
+/// A memo slot of a value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Slot {
+    /// The weak head normal form without delta.
+    WhnfCore,
+    /// The weak head normal form.
+    Whnf,
+    /// The type.
+    Type,
+}
+
+/// The value arena of one worker.
+#[derive(Clone, Debug)]
+pub struct VArena {
+    nodes: Vec<VNode>,
+    hashes: Vec<u32>,
+    whnf_core: Vec<u32>,
+    whnf: Vec<u32>,
+    types: Vec<u32>,
+    envs: Vec<EnvNode>,
+    env_hashes: Vec<u32>,
+    spines: Vec<SpineNode>,
+    spine_hashes: Vec<u32>,
+    subs: Vec<SubNode>,
+    value_table: Table,
+    env_table: Table,
+    spine_table: Table,
+    sub_table: Table,
+    /// The limit of the count of values. At the limit `full` is true, and the caller stops at its next test.
+    limit: usize,
+}
+
+impl Default for VArena {
+    fn default() -> VArena {
+        VArena::new()
+    }
+}
+
+const SEED_SORT: u32 = 0x51;
+const SEED_PI: u32 = 0x52;
+const SEED_LAM: u32 = 0x53;
+const SEED_NEU: u32 = 0x54;
+const SEED_SMALL: u32 = 0x55;
+const SEED_LIT: u32 = 0x56;
+const SEED_SUSP: u32 = 0x57;
+const SEED_HOLE: u32 = 0x58;
+const SEED_ENV: u32 = 0x59;
+const SEED_SPINE: u32 = 0x5a;
+const SEED_SUB: u32 = 0x5b;
+
+/// The default limit of the count of values, 2^24.
+pub const V_LIMIT: usize = 1 << 24;
+
+fn mix_head(h: u32, x: VHead) -> u32 {
+    match x {
+        VHead::Local(d, t, v) => hash::mix(hash::mix(hash::mix(hash::mix(h, 1), d), t.0), v.0),
+        VHead::Const(n, ls) => hash::mix(hash::mix(hash::mix(h, 2), n.0), ls.0),
+        VHead::Proj(n, i, v) => hash::mix(hash::mix(hash::mix(hash::mix(h, 3), n.0), i), v.0),
+    }
+}
+
+fn mix_clo(h: u32, c: VClo) -> u32 {
+    let h = hash::mix_raw(h, c.body.0);
+    let h = hash::mix(hash::mix(h, c.env.0), c.sub.0);
+    hash::mix(h, c.typed as u32)
+}
+
+/// The hash of a value. It reads only the fields, so it is O(1).
+pub fn node_hash(n: VNode) -> u32 {
+    let h = match n {
+        VNode::Sort(l) => hash::mix(SEED_SORT, l.0),
+        VNode::Pi(d, c) => mix_clo(hash::mix(SEED_PI, d.0), c),
+        VNode::Lam(d, c) => mix_clo(hash::mix(SEED_LAM, d.0), c),
+        VNode::Neu(x, s) => hash::mix(mix_head(SEED_NEU, x), s.0),
+        VNode::Small(lo, hi) => hash::mix(hash::mix(SEED_SMALL, lo), hi),
+        VNode::Lit(Literal::Nat(n)) => hash::mix(hash::mix(SEED_LIT, 0), n.0),
+        VNode::Lit(Literal::Str(s)) => hash::mix(hash::mix(SEED_LIT, 1), s.0),
+        VNode::Susp(e, env, sub) => {
+            hash::mix(hash::mix(hash::mix_raw(SEED_SUSP, e.0), env.0), sub.0)
+        }
+        VNode::Hole => SEED_HOLE,
+    };
+    hash::finish(h)
+}
+
+impl VArena {
+    /// An empty arena with the default limit.
+    pub fn new() -> VArena {
+        VArena::with_limit(V_LIMIT)
+    }
+
+    /// An empty arena with a limit of `limit` values.
+    pub fn with_limit(limit: usize) -> VArena {
+        let mut a = VArena {
+            nodes: Vec::new(),
+            hashes: Vec::new(),
+            whnf_core: Vec::new(),
+            whnf: Vec::new(),
+            types: Vec::new(),
+            envs: Vec::new(),
+            env_hashes: Vec::new(),
+            spines: Vec::new(),
+            spine_hashes: Vec::new(),
+            subs: Vec::new(),
+            value_table: Table::new(false),
+            env_table: Table::new(false),
+            spine_table: Table::new(false),
+            sub_table: Table::new(false),
+            limit,
+        };
+        a.push_identity();
+        a
+    }
+
+    /// The substitution 0 is the identity. It has no constant, and no other substitution is equal to it.
+    fn push_identity(&mut self) {
+        self.subs.push(SubNode {
+            cnst: NameId(u32::MAX),
+            levels: LevelListId(u32::MAX),
+        });
+    }
+
+    /// Removes all nodes and all memos. The arrays and the tables keep their capacity.
+    pub fn reset(&mut self) {
+        self.nodes.truncate(0);
+        self.hashes.truncate(0);
+        self.whnf_core.truncate(0);
+        self.whnf.truncate(0);
+        self.types.truncate(0);
+        self.envs.truncate(0);
+        self.env_hashes.truncate(0);
+        self.spines.truncate(0);
+        self.spine_hashes.truncate(0);
+        self.subs.truncate(0);
+        self.value_table.clear();
+        self.env_table.clear();
+        self.spine_table.clear();
+        self.sub_table.clear();
+        self.push_identity();
+    }
+
+    /// True if the count of values is at the limit. Each new value still gets a valid handle, so the caller can stop at its next test.
+    pub fn full(&self) -> bool {
+        self.nodes.len() >= self.limit
+    }
+
+    /// The number of nodes in each array.
+    pub fn counts(&self) -> VCounts {
+        VCounts {
+            values: self.nodes.len(),
+            envs: self.envs.len(),
+            spines: self.spines.len(),
+            subs: self.subs.len(),
+        }
+    }
+
+    /// The number of bytes of the arrays and the tables, without the allocator overhead.
+    pub fn bytes(&self) -> usize {
+        self.nodes.capacity() * core::mem::size_of::<VNode>()
+            + (self.hashes.capacity()
+                + self.whnf_core.capacity()
+                + self.whnf.capacity()
+                + self.types.capacity())
+                * 4
+            + self.envs.capacity() * (core::mem::size_of::<EnvNode>() + 4)
+            + self.spines.capacity() * (core::mem::size_of::<SpineNode>() + 4)
+            + self.subs.capacity() * core::mem::size_of::<SubNode>()
+            + self.value_table.bytes()
+            + self.env_table.bytes()
+            + self.spine_table.bytes()
+            + self.sub_table.bytes()
+    }
+
+    /// The value of the node `n`: the handle of an equal node, or a new handle.
+    pub fn mk(&mut self, n: VNode) -> VId {
+        let h = node_hash(n);
+        let mut pos = self.value_table.start(h);
+        let mut found = VId::NONE;
+        let mut walking = true;
+        while walking {
+            match self.value_table.get(pos) {
+                Probe::Free => walking = false,
+                Probe::Full(h2, x) => {
+                    if h2 == h && self.nodes[x as usize] == n {
+                        found = VId(rulean_store::ids::low(x));
+                        walking = false;
+                    } else {
+                        pos = self.value_table.next(pos);
+                    }
+                }
+            }
+        }
+        if found != VId::NONE {
+            return found;
+        }
+        let v = VId(self.nodes.len() as u32);
+        self.nodes.push(n);
+        self.hashes.push(h);
+        self.whnf_core.push(u32::MAX);
+        self.whnf.push(u32::MAX);
+        self.types.push(u32::MAX);
+        self.value_table.put(pos, h, v.0 as Raw);
+        v
+    }
+
+    /// The node of the value `v`.
+    pub fn node(&self, v: VId) -> VNode {
+        self.nodes[v.0 as usize]
+    }
+
+    /// The hash of the value `v`.
+    pub fn hash(&self, v: VId) -> u32 {
+        self.hashes[v.0 as usize]
+    }
+
+    /// The local of depth `depth` with the type `ty`. It is the same value for each call with the same arguments.
+    pub fn local(&mut self, depth: u32, ty: VId) -> VId {
+        self.mk(VNode::Neu(VHead::Local(depth, ty, VId::NONE), VSpine::NIL))
+    }
+
+    /// The local of a `let` of depth `depth` with the type `ty` and the value `val`.
+    pub fn let_local(&mut self, depth: u32, ty: VId, val: VId) -> VId {
+        self.mk(VNode::Neu(VHead::Local(depth, ty, val), VSpine::NIL))
+    }
+
+    /// The hole value.
+    pub fn hole(&mut self) -> VId {
+        self.mk(VNode::Hole)
+    }
+
+    /// The memo `slot` of `v`, or `VId::NONE`.
+    pub fn memo(&self, v: VId, slot: Slot) -> VId {
+        let i = v.0 as usize;
+        match slot {
+            Slot::WhnfCore => VId(self.whnf_core[i]),
+            Slot::Whnf => VId(self.whnf[i]),
+            Slot::Type => VId(self.types[i]),
+        }
+    }
+
+    /// Writes `r` in the memo `slot` of `v`.
+    pub fn set_memo(&mut self, v: VId, slot: Slot, r: VId) {
+        let i = v.0 as usize;
+        match slot {
+            Slot::WhnfCore => self.whnf_core[i] = r.0,
+            Slot::Whnf => self.whnf[i] = r.0,
+            Slot::Type => self.types[i] = r.0,
+        }
+    }
+
+    /// The environment with `head` as bound variable 0 and `tail` after it.
+    pub fn push_env(&mut self, tail: VEnv, head: VId) -> VEnv {
+        let h = hash::finish(hash::mix(hash::mix(SEED_ENV, head.0), tail.0));
+        let node = EnvNode {
+            head,
+            tail,
+            len: self.env_len(tail) + 1,
+        };
+        let mut pos = self.env_table.start(h);
+        let mut found = VEnv::NIL;
+        let mut walking = true;
+        while walking {
+            match self.env_table.get(pos) {
+                Probe::Free => walking = false,
+                Probe::Full(h2, x) => {
+                    if h2 == h && self.envs[x as usize] == node {
+                        found = VEnv(rulean_store::ids::low(x));
+                        walking = false;
+                    } else {
+                        pos = self.env_table.next(pos);
+                    }
+                }
+            }
+        }
+        if found != VEnv::NIL {
+            return found;
+        }
+        let e = VEnv(self.envs.len() as u32);
+        self.envs.push(node);
+        self.env_hashes.push(h);
+        self.env_table.put(pos, h, e.0 as Raw);
+        e
+    }
+
+    /// The number of entries of `env`.
+    pub fn env_len(&self, env: VEnv) -> u32 {
+        if env == VEnv::NIL {
+            0
+        } else {
+            self.envs[env.0 as usize].len
+        }
+    }
+
+    /// Bound variable 0 of a nonempty `env`.
+    pub fn env_head(&self, env: VEnv) -> VId {
+        self.envs[env.0 as usize].head
+    }
+
+    /// The entries of a nonempty `env` after bound variable 0.
+    pub fn env_tail(&self, env: VEnv) -> VEnv {
+        self.envs[env.0 as usize].tail
+    }
+
+    /// Bound variable `i` of `env`, or `VId::NONE` if `env` has at most `i` entries.
+    pub fn env_get(&self, env: VEnv, i: u32) -> VId {
+        if i >= self.env_len(env) {
+            return VId::NONE;
+        }
+        let mut e = env;
+        let mut k = 0;
+        while k < i {
+            e = self.envs[e.0 as usize].tail;
+            k += 1;
+        }
+        self.envs[e.0 as usize].head
+    }
+
+    /// The spine `prefix` with `arg` after its last argument.
+    pub fn push_spine(&mut self, prefix: VSpine, arg: VId) -> VSpine {
+        let h = hash::finish(hash::mix(hash::mix(SEED_SPINE, arg.0), prefix.0));
+        let node = SpineNode {
+            arg,
+            prefix,
+            len: self.spine_len(prefix) + 1,
+        };
+        let mut pos = self.spine_table.start(h);
+        let mut found = VSpine::NIL;
+        let mut walking = true;
+        while walking {
+            match self.spine_table.get(pos) {
+                Probe::Free => walking = false,
+                Probe::Full(h2, x) => {
+                    if h2 == h && self.spines[x as usize] == node {
+                        found = VSpine(rulean_store::ids::low(x));
+                        walking = false;
+                    } else {
+                        pos = self.spine_table.next(pos);
+                    }
+                }
+            }
+        }
+        if found != VSpine::NIL {
+            return found;
+        }
+        let s = VSpine(self.spines.len() as u32);
+        self.spines.push(node);
+        self.spine_hashes.push(h);
+        self.spine_table.put(pos, h, s.0 as Raw);
+        s
+    }
+
+    /// The number of arguments of `sp`.
+    pub fn spine_len(&self, sp: VSpine) -> u32 {
+        if sp == VSpine::NIL {
+            0
+        } else {
+            self.spines[sp.0 as usize].len
+        }
+    }
+
+    /// The last argument of a nonempty `sp`.
+    pub fn spine_last(&self, sp: VSpine) -> VId {
+        self.spines[sp.0 as usize].arg
+    }
+
+    /// The arguments of a nonempty `sp` before its last argument.
+    pub fn spine_prefix(&self, sp: VSpine) -> VSpine {
+        self.spines[sp.0 as usize].prefix
+    }
+
+    /// Writes the arguments of `sp` into `out`, the first argument first. `out` is made empty first.
+    pub fn spine_args(&self, sp: VSpine, out: &mut Vec<VId>) {
+        out.truncate(0);
+        let n = self.spine_len(sp) as usize;
+        let mut i = 0;
+        while i < n {
+            out.push(VId::NONE);
+            i += 1;
+        }
+        let mut s = sp;
+        let mut k = n;
+        while k > 0 {
+            k -= 1;
+            out[k] = self.spines[s.0 as usize].arg;
+            s = self.spines[s.0 as usize].prefix;
+        }
+    }
+
+    /// The substitution of the level parameters of the constant `cnst` by `levels`.
+    pub fn mk_sub(&mut self, cnst: NameId, levels: LevelListId) -> VSub {
+        let h = hash::finish(hash::mix(hash::mix(SEED_SUB, cnst.0), levels.0));
+        let node = SubNode { cnst, levels };
+        let mut pos = self.sub_table.start(h);
+        let mut found = VSub::ID;
+        let mut walking = true;
+        while walking {
+            match self.sub_table.get(pos) {
+                Probe::Free => walking = false,
+                Probe::Full(h2, x) => {
+                    if h2 == h && self.subs[x as usize] == node {
+                        found = VSub(rulean_store::ids::low(x));
+                        walking = false;
+                    } else {
+                        pos = self.sub_table.next(pos);
+                    }
+                }
+            }
+        }
+        if found != VSub::ID {
+            return found;
+        }
+        let s = VSub(self.subs.len() as u32);
+        self.subs.push(node);
+        self.sub_table.put(pos, h, s.0 as Raw);
+        s
+    }
+
+    /// The constant and the levels of a substitution that is not the identity.
+    pub fn sub(&self, s: VSub) -> (NameId, LevelListId) {
+        let n = self.subs[s.0 as usize];
+        (n.cnst, n.levels)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn clo(body: u32, env: VEnv) -> VClo {
+        VClo {
+            body: ExprId(body as Raw),
+            env,
+            sub: VSub::ID,
+            typed: false,
+        }
+    }
+
+    #[test]
+    fn equal_nodes_share_a_handle() {
+        let mut a = VArena::new();
+        let s0 = a.mk(VNode::Sort(LevelId(0)));
+        let s1 = a.mk(VNode::Sort(LevelId(1)));
+        assert_ne!(s0, s1);
+        assert_eq!(a.mk(VNode::Sort(LevelId(0))), s0);
+        let x = a.local(0, s0);
+        assert_eq!(a.local(0, s0), x);
+        assert_ne!(a.local(1, s0), x);
+        assert_ne!(a.let_local(0, s0, s1), x);
+        let e = a.push_env(VEnv::NIL, x);
+        assert_eq!(a.push_env(VEnv::NIL, x), e);
+        let p1 = a.mk(VNode::Pi(s0, clo(7, e)));
+        assert_eq!(a.mk(VNode::Pi(s0, clo(7, e))), p1);
+        assert_ne!(a.mk(VNode::Lam(s0, clo(7, e))), p1);
+        assert_eq!(a.counts().values, 7);
+    }
+
+    #[test]
+    fn environments_and_spines() {
+        let mut a = VArena::new();
+        let v: Vec<VId> = (0..5u32).map(|i| a.mk(VNode::Small(i, 0))).collect();
+        let mut e = VEnv::NIL;
+        for &x in &v {
+            e = a.push_env(e, x);
+        }
+        assert_eq!(a.env_len(e), 5);
+        // Bound variable 0 is the last push.
+        for i in 0..5u32 {
+            assert_eq!(a.env_get(e, i), v[4 - i as usize]);
+        }
+        assert_eq!(a.env_get(e, 5), VId::NONE);
+        let mut s = VSpine::NIL;
+        for &x in &v {
+            s = a.push_spine(s, x);
+        }
+        let mut s2 = VSpine::NIL;
+        for &x in &v {
+            s2 = a.push_spine(s2, x);
+        }
+        assert_eq!(s, s2);
+        assert_eq!(a.spine_len(s), 5);
+        assert_eq!(a.spine_last(s), v[4]);
+        let mut out = Vec::new();
+        a.spine_args(s, &mut out);
+        assert_eq!(out, v);
+        a.spine_args(VSpine::NIL, &mut out);
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn substitutions_memos_and_reset() {
+        let mut a = VArena::with_limit(3);
+        let s = a.mk_sub(NameId(4), LevelListId(9));
+        assert_ne!(s, VSub::ID);
+        assert_eq!(a.mk_sub(NameId(4), LevelListId(9)), s);
+        assert_eq!(a.sub(s), (NameId(4), LevelListId(9)));
+        let x = a.mk(VNode::Hole);
+        let y = a.mk(VNode::Small(3, 0));
+        assert_eq!(a.memo(x, Slot::Whnf), VId::NONE);
+        a.set_memo(x, Slot::Whnf, y);
+        a.set_memo(x, Slot::Type, x);
+        assert_eq!(a.memo(x, Slot::Whnf), y);
+        assert_eq!(a.memo(x, Slot::WhnfCore), VId::NONE);
+        assert_eq!(a.memo(x, Slot::Type), x);
+        assert!(!a.full());
+        a.mk(VNode::Small(4, 0));
+        assert!(a.full());
+        a.reset();
+        assert!(!a.full());
+        assert_eq!(a.counts().values, 0);
+        assert_eq!(a.counts().subs, 1);
+        let z = a.mk(VNode::Small(3, 0));
+        assert_eq!(z, VId(0));
+        assert_eq!(a.memo(z, Slot::Whnf), VId::NONE);
+        assert_eq!(a.mk_sub(NameId(4), LevelListId(9)), VSub(1));
+    }
+}

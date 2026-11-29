@@ -87,6 +87,10 @@ jobs:
         if: ${{ !cancelled() && steps.fetch.outcome == 'success' }}
         name: leanexport
         run: scripts/corpus.sh "$TEST" export "$WORK"
+      # The measures of spec perf/20.4 come from the same export as the check.
+      - if: ${{ !cancelled() && steps.export.outcome == 'success' && inputs.steps != 'olean' && inputs.steps != 'slice' }}
+        name: rulean stats on the export
+        run: scripts/corpus.sh "$TEST" stats "$WORK"
       # The weekly run has no inputs, and an empty input is not 'olean', so the weekly run has this step.
       - id: check
         if: ${{ !cancelled() && steps.export.outcome == 'success' && inputs.steps != 'olean' && inputs.steps != 'slice' }}
@@ -121,13 +125,16 @@ jobs:
         run: |
           {
             echo "## rulean on $TEST, $THREADS threads"
-            for s in check official olean compare; do
+            for s in stats check official olean compare; do
               if [ -f "$WORK/out/$s.time" ]; then
                 echo "- $s: $(grep -E 'Elapsed|Maximum resident' "$WORK/out/$s.time" | sed 's/^[[:space:]]*//' | paste -sd ',' -)"
               fi
             done
             if [ -f "$WORK/out/gate.txt" ]; then
               sed 's/^/- /' "$WORK/out/gate.txt"
+            fi
+            if [ -f "$WORK/out/stats.txt" ]; then
+              sed 's/^/- stats: /' "$WORK/out/stats.txt"
             fi
             if [ -f "$WORK/out/compare.txt" ]; then
               echo "- $(tail -n 1 "$WORK/out/compare.txt")"

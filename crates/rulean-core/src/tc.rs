@@ -23,6 +23,7 @@ use crate::memo::{Intern, Lossy, Memo};
 use crate::pin;
 use crate::profile::{Flags, Profile};
 use crate::session::{S_CHECK, S_INFER, Session};
+use crate::source::{NoSource, Source};
 use crate::trace::Trace;
 use crate::value::{Arena, ValueId};
 
@@ -353,11 +354,13 @@ pub(crate) fn to_lbool(b: bool) -> LBool {
     if b { LBool::True } else { LBool::False }
 }
 
-/// The type checker of engine R.
+/// The type checker of engine R. `S` is the source of the constants (spec perf/06.2).
 #[derive(Debug)]
-pub struct Checker {
+pub struct Checker<S: Source = NoSource> {
     pub st: Store,
     pub env: Env,
+    /// The source of the constants. The checker uses it only if the source of `env` is on.
+    pub src: S,
     pub b: Builtins,
     pub(crate) lc: LevelCache,
     pub(crate) x: Scratch,
@@ -517,14 +520,22 @@ pub struct Checker {
 }
 
 impl Checker {
-    /// A checker over the store, with an empty environment.
+    /// A checker over the store, with an empty environment and no source.
     pub fn new(st: Store) -> Checker {
+        Checker::with_source(st, NoSource)
+    }
+}
+
+impl<S: Source> Checker<S> {
+    /// A checker over the store, with an empty environment and the source `src`.
+    pub fn with_source(st: Store, src: S) -> Checker<S> {
         let mut st = st;
         let b = Builtins::new(&mut st);
         let dummy = b.e_nat_zero;
         Checker {
             st,
             env: Env::new(),
+            src,
             b,
             lc: LevelCache::new(),
             x: Scratch::new(),
@@ -612,6 +623,15 @@ impl Checker {
             kernel_api: false,
             dummy,
         }
+    }
+
+    /// The slot of the constant with the name, or 0 (`Env::find`). If the source of the environment is on and the name is not known, the checker first gives the name to its source (spec perf/06.2).
+    #[inline]
+    pub fn find_const(&mut self, n: NameId) -> u32 {
+        if self.env.wants(n) {
+            self.src.load(&mut self.st, &mut self.env, n);
+        }
+        self.env.find(n)
     }
 
     /// Starts a declaration: clears the caches, the local context and the fault, and sets the level parameters and the safety (`type_checker(env, lctx, safety)`).
@@ -1155,7 +1175,7 @@ impl Checker {
 
     /// The slot of the constant, or a fault (`environment::get`).
     pub(crate) fn get_const(&mut self, n: NameId, at: ExprId) -> u32 {
-        let s = self.env.find(n);
+        let s = self.find_const(n);
         if s == 0 {
             self.fail(ErrorKind::UnknownConst, at);
         }
@@ -1679,7 +1699,7 @@ impl Checker {
     pub(crate) fn infer_lit(&mut self, e: ExprId, l: Literal) -> ExprId {
         match l {
             Literal::Nat(n) => {
-                let bytes = Checker::nat_size(self.st.nat(n));
+                let bytes = Self::nat_size(self.st.nat(n));
                 self.check_nat_size(bytes, e);
                 self.b.e_nat
             }

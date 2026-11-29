@@ -17,6 +17,7 @@ use rulean_store::{BinderInfo, Expr, ExprId, NameId, Raw};
 use crate::conv::{Engine, in_confirm_set};
 use crate::level;
 use crate::memo::Memo;
+use crate::source::Source;
 use crate::tc::{Checker, ErrorKind};
 use crate::value::{EnvId, Head, Value, ValueId};
 
@@ -160,7 +161,7 @@ impl FInfer {
     }
 }
 
-impl Checker {
+impl<S: Source> Checker<S> {
     /// The value check of a definition, a theorem or an opaque constant with engine F. True if engine F accepts `value` with the type `ty`. False if engine F did not decide, and then the caller checks the declaration with engine R. False is never a reject.
     pub(crate) fn f_check_value(&mut self, value: ExprId, ty: ExprId) -> bool {
         let mark = self.scope.len();
@@ -684,7 +685,7 @@ impl Checker {
             Value::Neu(Head::Const(n, us), sp) if n == sname => (n, us, sp),
             _ => return self.f_infer_r(c, e, infer_only),
         };
-        let slot = self.env.find(n);
+        let slot = self.find_const(n);
         let shape = if slot == 0 {
             None
         } else {
@@ -694,7 +695,7 @@ impl Checker {
             Some((np, ni, 1, ctor)) if self.va.spine_len(sp) == np + ni => (np, ni, ctor),
             _ => return self.f_infer_r(c, e, infer_only),
         };
-        let cslot = self.env.find(ctor);
+        let cslot = self.find_const(ctor);
         // The levels are used only here, so the vector goes back to `lpool` before the walk (spec perf/04.3 A9).
         let ls = self.take_levels(us);
         let prop = self.f_struct_prop(slot, np + ni, &ls);

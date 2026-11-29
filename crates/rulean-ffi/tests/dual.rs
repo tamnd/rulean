@@ -946,7 +946,7 @@ fn the_two_kernels_give_the_same_verdicts() {
 
     same_with_mirror(&dual, base, &mut st, &cases);
     shared_mirrors(&dual, base, &st, &cases);
-    shared_misses(&dual, &mut st);
+    first_use_loads(&dual, &mut st);
 
     // The term functions. The elaborator environment has the final kernel environment of the C++ kernel.
     // SAFETY: `updateBaseAfterKernelAdd` consumes its arguments, so the test gives it a new reference to the kernel environment.
@@ -1548,8 +1548,8 @@ fn shared_mirrors(dual: &Dual, base: u64, st: &Store, cases: &[(&str, Decl, bool
     unsafe { dual.rt.dec(env) };
 }
 
-fn shared_misses(dual: &Dual, st: &mut Store) {
-    // The C++ kernel adds the chain `m0 := m1`, ..., `m5 := N.s N.z` of type `N`, so a mirror does not have these constants. A check of `V m0` unfolds the full chain, but the walk of the declaration stops after 3 steps, so the first pass misses a constant.
+fn first_use_loads(dual: &Dual, st: &mut Store) {
+    // The C++ kernel adds the chain `m0 := m1`, ..., `m5 := N.s N.z` of type `N`, so a mirror does not have these constants. A check of `V m0` unfolds the full chain, but the walk of the declaration stops after 3 steps. The source of the checker loads the other constants at their first lookup, so the check runs one time (spec perf/06.2).
     let mut t = T { st: &mut *st };
     let n = t.c("N");
     let nz = t.c("N.z");
@@ -1580,11 +1580,12 @@ fn shared_misses(dual: &Dual, st: &mut Store) {
         Err(_) => false,
     };
 
-    // Without the pool, each new mirror misses the constant again.
     // SAFETY: the runtime is Lean v4.36.0.
     let alone = unsafe { Kernel::new(dual.rt) }.expect("the kernel functions");
+    let loads = rulean_ffi::kernel::timing().loads;
     assert!(accepts(&alone, &decls[0]));
-    assert!(alone.mirror_stats().rechecks > 0);
+    assert_eq!(alone.mirror_stats().rechecks, 0);
+    assert!(rulean_ffi::kernel::timing().loads > loads);
 
     let pool = MirrorPool::new();
     // SAFETY: the runtime is Lean v4.36.0.
@@ -1594,7 +1595,7 @@ fn shared_misses(dual: &Dual, st: &mut Store) {
     }
     assert!(accepts(&ks[0], &decls[0]));
     let first = ks[0].mirror_stats();
-    assert!(first.rechecks > 0);
+    assert_eq!(first.rechecks, 0);
     // A call with a set token drops the mirror of the pool, so the next call makes a new mirror.
     let o = {
         // SAFETY: the encoder gives the maker only objects that it made.
@@ -1615,10 +1616,10 @@ fn shared_misses(dual: &Dual, st: &mut Store) {
         dual.rt.dec(r);
         dual.rt.dec(o);
     }
-    // The new mirror loads the constant that the first mirror missed, so the check does not run again.
+    // The new mirror loads the constants of the chain at their first lookup, so the check does not run again.
     assert!(accepts(&ks[1], &decls[2]));
     let second = ks[1].mirror_stats();
-    eprintln!("misses of the pool: {first:?} {second:?}");
+    eprintln!("first-use loads of the pool: {first:?} {second:?}");
     assert_eq!(second.rechecks, 0);
     assert!(second.converted > 0);
     // SAFETY: the test owns `env`.

@@ -12,6 +12,7 @@ use crate::expr;
 use crate::level;
 use crate::memo::Memo;
 use crate::names;
+use crate::source::Source;
 use crate::tc::{Checker, ErrorKind, Fault};
 
 /// The kinds of search of `find`. Each kind has its own second key in the `occ` cache.
@@ -178,7 +179,7 @@ fn pi_arity(st: &Store, t0: ExprId) -> u32 {
     n
 }
 
-impl Checker {
+impl<S: Source> Checker<S> {
     /// `environment::add_inductive`. With `kernel_api`, the block has no recursors and the fields that the checker computes are not compared.
     pub fn add_inductive(&mut self, d: &Induct) -> Option<Fault> {
         let saved = self.env.len();
@@ -1329,7 +1330,7 @@ impl Checker {
             rules,
             k: s.k_target,
         };
-        let lps = Checker::rec_lparams(s);
+        let lps = Self::rec_lparams(s);
         self.add_const(rn, lps, rec_ty, s.safety, ConstKind::Rec(info));
     }
 
@@ -1440,7 +1441,7 @@ impl Checker {
 
     fn check_rec(&mut self, s: &mut Ind, k: usize) {
         let rn = names::rec_name(&mut self.st, s.names[k]);
-        let slot = self.env.find(rn);
+        let slot = self.find_const(rn);
         if slot == 0 {
             let at = s.types[k];
             self.fail(ErrorKind::BadInductive, at);
@@ -1448,7 +1449,7 @@ impl Checker {
         }
         let ty = self.env.at(slot).ty;
         let saved = self.lparams.clone();
-        self.lparams = Checker::rec_lparams(s);
+        self.lparams = Self::rec_lparams(s);
         self.check(ty);
         self.lparams = saved;
         if self.bad() {
@@ -1537,7 +1538,7 @@ impl Checker {
     fn compare_ctor(&mut self, s: &Ind, d: &Induct, c: usize) {
         let i = s.cexport[c];
         let k = s.cowner[c];
-        let slot = self.env.find(s.cnames[c]);
+        let slot = self.find_const(s.cnames[c]);
         let ours = if slot == 0 {
             self.dummy
         } else {
@@ -1557,7 +1558,7 @@ impl Checker {
 
     fn compare_rec(&mut self, s: &Ind, d: &Induct, k: usize, rn: NameId) {
         let i = rec_position(&d.recs, rn);
-        let slot = self.env.find(rn);
+        let slot = self.find_const(rn);
         if i == d.recs.len() || slot == 0 {
             let at = s.types[k];
             self.fail(ErrorKind::ExportMismatch, at);

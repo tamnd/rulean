@@ -15,6 +15,7 @@ use crate::env::ConstKind;
 use crate::expr;
 use crate::memo::Memo;
 use crate::nbe::{SmallOut, small_op};
+use crate::source::Source;
 use crate::tc::{Checker, NAT_POW, NAT_SHL};
 use crate::value::{EnvId, Head, SMALL_NAT_LIMIT, Value, ValueId, small_get};
 use crate::whnf::find_rule;
@@ -219,7 +220,7 @@ pub struct Ground {
 /// The number of value nodes that `value_term` reads at most.
 const VT_FUEL: u32 = 64;
 
-impl Checker {
+impl<S: Source> Checker<S> {
     /// A closed term with the value `v`. The value must be a suspended closed argument, a `Nat` literal, or a constant or a folded definition applied to such values. The function reads at most `VT_FUEL` nodes, so it is cheap. Engine F uses it to give a closed query to engine G.
     fn value_term(&mut self, v: ValueId, fuel: &mut u32) -> Option<ExprId> {
         if *fuel == 0 {
@@ -481,7 +482,7 @@ impl Ground {
     }
 }
 
-impl Checker {
+impl<S: Source> Checker<S> {
     /// True if engine G may run on `e`: the term is closed and compound, and no mode needs the steps of engine R (the rule trace, the kernel diagnostics, the heartbeat and depth limits, the budget of an engine R query before engine F, and pinning).
     fn ground_ok(&self, e: ExprId) -> bool {
         let compound = matches!(
@@ -990,7 +991,7 @@ impl Checker {
         if op < self.b.nat_op_names.len() {
             return CKind::NatOp(op as u32);
         }
-        let s = self.env.find(n);
+        let s = self.find_const(n);
         if s == 0 {
             return CKind::Bail;
         }
@@ -1473,7 +1474,7 @@ enum BigOut {
 
 /// `r`, or a bail if its size is above `nat_max`.
 fn sized(r: Nat, nat_max: u64) -> BigOut {
-    if Checker::nat_size(&r) > nat_max {
+    if Checker::<crate::source::NoSource>::nat_size(&r) > nat_max {
         BigOut::Bail
     } else {
         BigOut::Num(r)
@@ -1491,7 +1492,7 @@ fn nat_big(op: usize, a: &Nat, b: &Nat, nat_max: u64) -> BigOut {
             let one = Nat::from_u64(1);
             if a.compare(&one) == core::cmp::Ordering::Greater
                 && k != 0
-                && Checker::nat_size(a) > nat_max / k
+                && Checker::<crate::source::NoSource>::nat_size(a) > nat_max / k
             {
                 return BigOut::Bail;
             }
@@ -1500,7 +1501,7 @@ fn nat_big(op: usize, a: &Nat, b: &Nat, nat_max: u64) -> BigOut {
         if a.is_zero() {
             return BigOut::Num(Nat::from_u64(0));
         }
-        if Checker::nat_size(a) + k / 8 + 1 > nat_max {
+        if Checker::<crate::source::NoSource>::nat_size(a) + k / 8 + 1 > nat_max {
             return BigOut::Bail;
         }
         return BigOut::Num(a.shift_left(k));

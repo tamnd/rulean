@@ -31,6 +31,19 @@ The pass limit (`PASS_HEARTBEATS`, `PASS_GROWTH`) is there because a pass with a
 
 Proof: the source is outside the core. The core lemma is: if each lookup gives the constant of the environment E, then the check gives the result of a check on E. The twin has this lemma for a fixed environment today (spec 10). The new part is the lemma that a source that adds constants during the check gives the same result as an environment that has them from the start. The constants that the source adds are not checked, as today.
 
+### 06.2.1 The implementation
+
+The core truncates the environment by position after a failed check. `decl.rs` removes the last constant, and `inductive.rs` and `nested.rs` copy back each constant after a saved length. So the source must not add constants to the main list of the environment during a check, because a truncation can then remove a constant that the source added.
+
+- A constant that the source adds during a check goes to the side list of `Env`. A side slot is above `SIDE = 1 << 31`, and `Env::at` finds the constant in the side list.
+- A constant that the mirror has and the Lean environment does not have becomes an orphan (`Env::hide`). The name becomes known with no slot, and no constant moves during the check.
+- `Env::settle` runs after the check, when the mirror goes back to the pool. It moves the side list into the main list and removes the orphans.
+- A check with a cancel token runs on a worker thread. The source of the worker sends a load message to the thread of the call, and that thread does the calls to Lean. So the worker never uses a Lean object. If the call stops, the channel closes, and the check stops.
+- A constant that the check adds itself has no Lean object. The source marks it known and does not change it.
+- A load uses the frozen tier of the store, and the source is off during the walk of a load.
+
+These parts of the old design are removed: the pass limit (`PASS_HEARTBEATS`, `PASS_GROWTH`), the lookup of the stale constants after a pass, and the list of missed names of the pool. A check runs again only if a walk before the check finds a stale constant, and at most `MAX_PASSES = 4` times. The timing report gives the number of loads and the time in the source.
+
 ## 06.3 Engine F in-process
 
 The in-process kernel uses engine R today. After 04 (milestone M9), engine F is the default for the external check. Then the in-process kernel uses engine F too, with these rules:

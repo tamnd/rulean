@@ -10,6 +10,7 @@ use crate::env::{ConstInfo, ConstKind, InductInfo, RecInfo, RuleInfo};
 use crate::expr;
 use crate::inductive::Ind;
 use crate::names;
+use crate::source::Source;
 use crate::tc::{Checker, ErrorKind};
 
 /// The kinds of change of `map_term`. Each kind has its own second key in the `rep` cache.
@@ -45,7 +46,7 @@ fn tail(v: &[ExprId], a: usize) -> Vec<ExprId> {
     out
 }
 
-impl Checker {
+impl<S: Source> Checker<S> {
     // `elim_nested_inductive_fn`.
 
     /// `elim_nested_inductive_fn::operator()`. It adds the auxiliary types to `s` and changes the constructor types. The queue is the list of types of `s`, so the auxiliary types are processed too.
@@ -195,7 +196,7 @@ impl Checker {
             return None;
         }
         let n = self.const_name(f);
-        let slot = self.env.find(n);
+        let slot = self.find_const(n);
         if slot == 0 {
             return None;
         }
@@ -257,7 +258,7 @@ impl Checker {
     fn unique_name(&mut self, s: &mut Ind, n: NameId) -> NameId {
         let mut r = names::append_index(&mut self.st, n, s.next_idx);
         s.next_idx += 1;
-        while self.env.contains(r) {
+        while self.find_const(r) != 0 {
             r = names::append_index(&mut self.st, n, s.next_idx);
             s.next_idx += 1;
         }
@@ -300,7 +301,7 @@ impl Checker {
         args: &[ExprId],
         np: usize,
     ) {
-        let jslot = self.env.find(jname);
+        let jslot = self.find_const(jname);
         if jslot == 0 {
             let at = s.types[0];
             self.fail(ErrorKind::BadNested, at);

@@ -71,6 +71,8 @@ pub struct Table {
     epoch: u32,
     count: usize,
     mask: usize,
+    /// True if the table can take a load of up to 3/4 before it grows, and false for a load of up to 1/2.
+    dense: bool,
 }
 
 /// The first capacity of a table. It is a power of two.
@@ -114,6 +116,7 @@ impl Table {
             epoch: 1,
             count: 0,
             mask: cap - 1,
+            dense: false,
         }
     }
 
@@ -144,6 +147,25 @@ impl Table {
     /// True if the table has no value.
     pub fn is_empty(&self) -> bool {
         self.count == 0
+    }
+
+    /// True if the table can take a load of up to 3/4 before it grows (see `set_dense`).
+    pub fn is_dense(&self) -> bool {
+        self.dense
+    }
+
+    /// Lets the table take a load of up to 3/4 before it grows, in place of 1/2. A walk is then longer, but the table does not double. The store uses this mode when the doubling would put it over its budget (spec perf/17.6).
+    pub fn set_dense(&mut self) {
+        self.dense = true;
+    }
+
+    /// True if a table with `n` values must grow: the load is above 1/2, or above 3/4 in the dense mode.
+    pub fn grows_with(&self, n: usize) -> bool {
+        if self.dense {
+            n * 4 > self.capacity() * 3
+        } else {
+            n * 2 > self.capacity()
+        }
     }
 
     /// The number of slots.
@@ -197,8 +219,8 @@ impl Table {
             self.slots[pos] = Slot { hash, value };
         }
         self.count += 1;
-        // The load stays below 1/2, so a walk is short and always reaches a free slot.
-        if self.count * 2 > self.capacity() {
+        // The load stays at most 1/2, or at most 3/4 in the dense mode, so a walk always reaches a free slot.
+        if self.grows_with(self.count) {
             self.grow();
         }
     }
@@ -231,7 +253,7 @@ impl Table {
         self.count = 0;
     }
 
-    /// Doubles the capacity and puts each value again.
+    /// Doubles the capacity and puts each value again. The new table has the load of 1/2 again.
     fn grow(&mut self) {
         let old = core::mem::replace(
             self,
@@ -286,5 +308,34 @@ mod tests {
             t.put_new(3, 3);
             assert_eq!(find(&t, &keys, 3, 3).0, Some(3));
         }
+    }
+
+    #[test]
+    fn dense_table_grows_at_three_quarters() {
+        let mut t = Table::with_capacity(64, false);
+        t.set_dense();
+        let mut keys = Vec::new();
+        for k in 0..48u64 {
+            let hash = (k * 2654435761) as u32;
+            let (found, pos) = find(&t, &keys, k, hash);
+            assert_eq!(found, None);
+            keys.push(k);
+            t.put(pos, hash, (keys.len() - 1) as Raw);
+        }
+        // 48 values of 64 slots is a load of 3/4, so the table did not grow.
+        assert_eq!(t.capacity(), 64);
+        assert!(t.grows_with(49));
+        let (_, pos) = find(&t, &keys, 48, 7);
+        keys.push(48);
+        t.put(pos, 7, 48);
+        assert_eq!(t.capacity(), 128);
+        assert!(!t.is_dense());
+        for k in 0..48u64 {
+            assert_eq!(
+                find(&t, &keys, k, (k * 2654435761) as u32).0,
+                Some(k as Raw)
+            );
+        }
+        assert_eq!(find(&t, &keys, 48, 7).0, Some(48));
     }
 }

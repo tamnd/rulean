@@ -22,6 +22,7 @@ rulean olean   [OPTIONS] <MODULE>...      check modules from .olean files (07.3)
 rulean pack    <INPUT> -o <OUT.rlb>       write the binary format (07.2)
 rulean diff    <INPUT> --against <CMD>    run another checker and compare verdicts per declaration (11.3)
 rulean explain <INPUT> <DECL>             check one declaration with a full trace of rule applications
+rulean stats   [--parse] <INPUT>          print the measures of an NDJSON export for the memory design (perf/20.4)
 rulean version                            print versions, commits, profile list and the proof commit
 ```
 

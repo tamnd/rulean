@@ -12,6 +12,7 @@ mod limits;
 mod olean;
 mod pack;
 mod report;
+mod stats;
 
 use exit::Code;
 
@@ -54,6 +55,11 @@ commands:
                     `check` reads with less parse work
                     --keep <name>: write only the declarations that this
                     declaration needs, more than one is allowed
+  stats <INPUT>     read an NDJSON export with one pass and print the measures
+                    of spec perf/20.4: the expression lines, and the lines that
+                    only the value of one theorem reaches (no check)
+                    --parse: then parse the export into a store and print the
+                    interns that find an equal node (the memory of the store)
   version           print the version and the build facts
   help              print this text (also `--help` after a command)
 
@@ -88,6 +94,7 @@ fn run(args: &[String]) -> Code {
         "pack" => pack::run(&args[1..]),
         "diff" => diff::run(&args[1..]),
         "explain" => explain::run(&args[1..]),
+        "stats" => stats::run(&args[1..]),
         other => {
             eprintln!("rulean: unknown command `{other}`\n\n{USAGE}");
             Code::Usage
@@ -172,6 +179,8 @@ mod tests {
             Code::Input
         );
         assert_eq!(run_strs(&["pack"]), Code::Usage);
+        assert_eq!(run_strs(&["stats"]), Code::Usage);
+        assert_eq!(run_strs(&["stats", "no-such-file.ndjson"]), Code::Input);
     }
 
     #[test]

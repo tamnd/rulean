@@ -206,7 +206,7 @@ Engine F may change the order of steps only as listed here. Each row has a twin 
 
 Rows are added only with a lemma, an Arena regression test and a corpus run that shows no verdict change.
 
-Rows O6 and O8 have no lemma yet. O6 is an open item of M4, and O8 is an open item of M9. The lemma of O8 needs a confluence property of the twin, because the official order unfolds the other side first. Until the lemmas are proved, engine F is not the default engine, and the `arena` CI job runs each Arena test with `--confirm all`.
+Row O6 has no lemma yet, and it is an open item of M4. So engine F inference runs only with `--engine F`. The default engine is engine F for conversion only, and it does not use row O6 (spec perf/11.28). The `arena` CI job runs each Arena test with `--confirm all`.
 
 The lemmas of O1 to O5, O7 and O12 are in `proof/RuleanProof/Twin/Order.lean` and `proof/RuleanProof/Twin/Zeta.lean`. The lemmas of O8 to O11 are in `proof/RuleanProof/Twin/Step.lean`. These rows change which side gets the next step, and two orders of reduction give the same answer only if the reduction is confluent. So their lemmas have the confluence as a hypothesis: the official order decides a relation, and the step of engine F keeps that relation. The lemmas do not prove the confluence of the official rules. They are proved on a twin of the step order. The terms of this twin have no binders and no types, and the twin has no proof irrelevance and no eta. Theorem R1 (10.3) must still connect this twin to the Aeneas model of engine F.
 

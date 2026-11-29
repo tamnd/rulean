@@ -409,3 +409,32 @@ The heartbeat limit was not the cause. With `R_BUDGET` at 4096, 16384 or 65536, 
 | 65536 | 143.7 G, 56.07 M steps | 79.2 G | |
 
 We use 16384. Engine R mode is not changed by this limit, and it uses 140.7 G on Std and 78.9 G on Init, so engine F mode is still about 2 G above engine R on Std. The peak memory on Std goes down from 945 MB to 801 MB. The perf tests stay at 38 of 42 at most 6.0 G. Four small tests are slower, because engine R makes more terms before it stops: `beta-ladder` goes from 0.101 G to 0.114 G, `unfold-before-literal` from 0.036 G to 0.042 G, `unfold-before-literal-fallback` from 0.036 G to 0.043 G and `proj-applied-struct` from 0.041 G to 0.047 G. Each of these is less than 0.015 G, and the gain on Std is 8 G.
+
+## 11.28 Engine F as the default engine, for conversion only
+
+Spec 11.9 makes engine F the default engine only when it uses at most as many instructions as engine R on Init and on Std, and when the perf gate passes. Spec 05.7.3 does not let row O6, the inference of engine F, run by default, because row O6 has no lemma. So the default engine is engine F for conversion only. Each conversion query goes to the try of engine R first, and engine F answers the queries that stop the try. The declarations use the inference of engine R. `--engine F` also runs the inference of engine F, and `--engine R` gives engine R only.
+
+With the try limits of spec 11.27 (1024 heartbeats and 16384 interns), the default mode used 140.5 G on Std and engine R used 139.4 G. Three probes found the cause. The walk of the large values is not the cause: a probe that sends the queries of all walked values to engine R only used 140.4 G. A probe that sends each query that stops the try to engine R, with no limit, used 139.3 G. A probe that does not confirm the answers of engine F (a measure only) used 139.5 G. So the cost was in the 157 queries that stopped the try. Engine R had to confirm 61 of them, and each confirm used about 4800 heartbeats and 27,600 interns, at most 28,000 heartbeats and 189,000 interns. The limit of 1024 heartbeats stopped these queries, and spec 11.27 changed only one limit at a time, so it did not find this.
+
+| Try limits | Std, default mode | Engine F queries on Std | Perf tests at most 6.0 G, default mode |
+|---|---|---|---|
+| 1024, 16384 | 140.5 G | 157 | 37 of 42 |
+| 4096, 65536 | 140.2 G | 54 | 37 of 42 |
+| 8192, 131072 | 140.5 G | 36 | 37 of 42 |
+| 32768, 131072 | 140.7 G | 11 | 37 of 42 |
+| 32768, 262144 | 139.4 G to 140.4 G | 3 | 36 of 42 |
+| engine R | 139.3 G to 140.6 G | 0 | 34 of 42 |
+
+We use 32768 heartbeats and 262144 interns. Each pair of interleaved runs below has the default mode and engine R together, with a load average of 15 to 30 on the machine.
+
+| Input | Default mode | Engine R |
+|---|---|---|
+| Std, round 1 | 139.51 G | 140.41 G |
+| Std, round 2 | 140.43 G | 140.64 G |
+| Init, round 1 | 79.39 G | 79.32 G |
+| Init, round 2 | 79.33 G | 79.38 G |
+| Init, round 3 | 79.27 G | 79.22 G |
+
+So the default mode uses about as many instructions as engine R on Init and on Std, and the difference is in the noise of the measure. The work count of spec 08.7.4 goes down from 127,577,684 to 120,126,032 on Init, and from 234,458,823 to 223,096,930 on the local Std export. The default mode passes 36 of the 42 perf tests and engine R passes 34. `beta-ladder` goes from 5.92 G to 6.06 G, because engine R makes more terms before it stops. Some small tests are slower for the same reason, for example `proj-applied-struct` goes from 0.08 G to 0.36 G. With `--engine F`, the perf tests stay at 38 of 42, and the total goes from 105.9 G to 107.6 G.
+
+With the new default, the 225 Arena tests keep their verdicts, and the run with `--confirm all` has no difference. The 30 corner cases of `arena-extra` give the same exit codes with the default mode and with engine R. Two of them run for more than 60 s in the two modes.

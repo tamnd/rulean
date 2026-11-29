@@ -124,6 +124,8 @@ pub(crate) struct Nodes {
     fvar: Vec<(u32, ExprId)>,
     sides: [Vec<Side>; KIND_COUNT],
     pub(crate) table: Table,
+    // True for the frozen tier. Its arrays only grow, so the measure counts their lengths (see `bytes`).
+    frozen: bool,
 }
 
 impl Nodes {
@@ -153,6 +155,7 @@ impl Nodes {
                 Vec::new(),
             ],
             table: Table::new(use_epochs),
+            frozen: !use_epochs,
         }
     }
 
@@ -222,25 +225,30 @@ impl Nodes {
         c
     }
 
-    /// The bytes of the node arrays and the side records.
+    /// The bytes of the node arrays and the side records. The measure of the frozen tier counts the lengths of the arrays, and the measure of the scratch tier counts their capacities (spec perf/16.3). The frozen arrays only grow, and the part of a large array after its length is not written, so that part is not in the resident memory. The scratch arrays are used again after `clear`, so their pages stay in the resident memory.
     pub(crate) fn bytes(&self) -> usize {
         let mut sides = 0;
         let mut k = 0;
         while k < KIND_COUNT {
-            sides += self.sides[k].capacity() * 8;
+            sides += self.room(self.sides[k].len(), self.sides[k].capacity()) * 8;
             k += 1;
         }
         sides
-            + self.bvar.capacity() * 4
-            + self.sort.capacity() * 4
-            + self.cnst.capacity() * 8
-            + self.app.capacity() * 8
-            + self.lam.capacity() * 16
-            + self.pi.capacity() * 16
-            + self.let_.capacity() * 16
-            + self.lit.capacity() * 8
-            + self.proj.capacity() * 12
-            + self.fvar.capacity() * 8
+            + self.room(self.bvar.len(), self.bvar.capacity()) * 4
+            + self.room(self.sort.len(), self.sort.capacity()) * 4
+            + self.room(self.cnst.len(), self.cnst.capacity()) * 8
+            + self.room(self.app.len(), self.app.capacity()) * 8
+            + self.room(self.lam.len(), self.lam.capacity()) * 16
+            + self.room(self.pi.len(), self.pi.capacity()) * 16
+            + self.room(self.let_.len(), self.let_.capacity()) * 16
+            + self.room(self.lit.len(), self.lit.capacity()) * 8
+            + self.room(self.proj.len(), self.proj.capacity()) * 12
+            + self.room(self.fvar.len(), self.fvar.capacity()) * 8
+    }
+
+    /// The count of elements of an array that the measure of `bytes` uses: the length in the frozen tier, and the capacity in the scratch tier.
+    fn room(&self, len: usize, capacity: usize) -> usize {
+        if self.frozen { len } else { capacity }
     }
 }
 
@@ -448,11 +456,11 @@ impl AppMemo {
 }
 
 impl Nodes {
-    /// The bytes that the next node of `kind` adds when it makes the arrays or the table grow, or 0 if nothing grows. The arrays of one kind grow to about twice their size, so the estimate adds the current size of these arrays once more: the side records of 8 bytes and at most 16 bytes for a node. The table doubles, so the estimate adds its current size.
-    fn growth(&self, kind: Kind) -> usize {
+    /// The bytes that the next node of `kind` adds when it makes the arrays or the table grow, or 0 if nothing grows. In the scratch tier, the arrays of one kind grow to about twice their size, so the estimate adds the current size of these arrays once more: the side records of 8 bytes and at most 16 bytes for a node. In the frozen tier, the measure counts the lengths of the arrays, so the growth of an array adds nothing (see `bytes`). The table doubles and writes each slot, so the estimate adds its current size in the two tiers.
+    pub(crate) fn growth(&self, kind: Kind) -> usize {
         let sides = &self.sides[kind as usize];
         let mut extra: usize = 0;
-        if sides.len() >= sides.capacity() {
+        if !self.frozen && sides.len() >= sides.capacity() {
             extra = sides.capacity().saturating_mul(24);
         }
         if (self.table.len() + 1) * 2 > self.table.capacity() {

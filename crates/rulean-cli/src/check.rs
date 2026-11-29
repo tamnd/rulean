@@ -628,6 +628,7 @@ fn memory_report(c: &Checker) -> MemoryReport {
         scratch: c.st.scratch_bytes(),
         others: c.mem_others,
         full_need: c.st.full_need(),
+        frozen_nodes: c.st.frozen_counts(),
     }
 }
 
@@ -1301,6 +1302,8 @@ mod tests {
         assert_eq!(r.memory.budget, 64 << 20);
         assert!(r.memory.checker >= r.memory.exprs + r.memory.tables);
         assert_eq!(r.memory.full_need, 0);
+        // The export has applications, so the frozen tier has `App` nodes.
+        assert!(r.memory.frozen_nodes[rulean_store::Kind::App as usize] > 0);
     }
 
     #[test]

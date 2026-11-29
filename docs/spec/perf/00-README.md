@@ -26,6 +26,7 @@ rulean must be at least 10 times faster than each popular Lean 4 kernel on the s
 | 14-job-order.md | the order of the jobs of the check stage, the serial part of a run, and the overlap of the add stage and the check stage |
 | 15-f-budget.md | the cause of the memory failure of Mathlib with the default engine, and the budget for the engine R steps of engine F |
 | 16-memory-measure.md | the cause of the second memory failure of Mathlib, and the measure of the frozen tier by the lengths of its arrays |
+| 17-handle-codes.md | the cause of the third failure of Mathlib, and the 6 free codes of the kind field of a handle as more blocks of `App` |
 
 ## Rules for this part
 

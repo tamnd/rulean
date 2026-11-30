@@ -103,7 +103,9 @@
         "scratch": { "type": "integer", "minimum": 0, "description": "The scratch tier of the expressions. This value is also in exprs and tables." },
         "others": { "type": "integer", "minimum": 0, "description": "The decoded declarations of the input." },
         "full_need": { "type": "integer", "minimum": 0, "description": "The bytes of the growth that made the store full, or 0." },
-        "frozen_nodes": { "type": "array", "items": { "type": "integer", "minimum": 0 }, "minItems": 10, "maxItems": 10, "description": "The number of frozen nodes of each kind: bvar, sort, const, app, lam, pi, let, lit, proj, fvar (spec perf/17)." }
+        "frozen_nodes": { "type": "array", "items": { "type": "integer", "minimum": 0 }, "minItems": 10, "maxItems": 10, "description": "The number of frozen nodes of each kind: bvar, sort, const, app, lam, pi, let, lit, proj, fvar (spec perf/17)." },
+        "frozen_parse": { "type": "integer", "minimum": 0, "description": "The frozen nodes before the check of the first declaration, that is the nodes of the parse." },
+        "frozen_growth": { "type": "object", "description": "The frozen nodes that the checks add, for each kind of declaration. Only a sequential run gives values, and a run with --threads gives 0 (spec perf/20).", "properties": { "axiom": { "type": "integer", "minimum": 0 }, "defn": { "type": "integer", "minimum": 0 }, "thm": { "type": "integer", "minimum": 0 }, "opaque": { "type": "integer", "minimum": 0 }, "quot": { "type": "integer", "minimum": 0 }, "induct": { "type": "integer", "minimum": 0 }, "mutual": { "type": "integer", "minimum": 0 } } }
       }
     },
     "slowest": {

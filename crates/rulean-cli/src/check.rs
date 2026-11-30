@@ -386,7 +386,10 @@ pub(crate) fn check_export(
         check_sequential(o, &mut c, &export.decls, &mut rep);
     }
     rep.session = !o.no_session;
+    let (parse, growth) = (rep.memory.frozen_parse, rep.memory.frozen_growth);
     rep.memory = memory_report(&c);
+    rep.memory.frozen_parse = parse;
+    rep.memory.frozen_growth = growth;
     for n in &c.pin_mismatch {
         rep.pin_mismatch.push(name_text(&c, *n));
     }
@@ -400,6 +403,8 @@ pub(crate) fn check_export(
 fn check_sequential(o: &Options, c: &mut Checker, ds: &[Decl], rep: &mut Report) {
     let mut t = Tally::new();
     let mut times: Vec<(u64, usize)> = Vec::new();
+    rep.memory.frozen_parse = c.st.expr_total();
+    let mut growth = [0usize; report::GROWTH_KINDS.len()];
     for (i, d) in ds.iter().enumerate() {
         // The memory check between declarations. Inside a declaration, the checker makes the same check at intervals.
         if c.over_memory() {
@@ -408,8 +413,10 @@ fn check_sequential(o: &Options, c: &mut Checker, ds: &[Decl], rep: &mut Report)
             break;
         }
         let t0 = Instant::now();
+        let n0 = c.st.expr_total();
         let fault = c.add_decl(d);
         keep_slowest(&mut times, (micros(t0), i));
+        growth[growth_slot(d)] += c.st.expr_total().saturating_sub(n0);
         if fault.is_none() && c.st.is_full() {
             // The store became full in this declaration, so some handles of its check are wrong and the declaration is not accepted. `finish` gives the error text.
             rep.code = Code::Resource;
@@ -430,6 +437,7 @@ fn check_sequential(o: &Options, c: &mut Checker, ds: &[Decl], rep: &mut Report)
         t.step(o, c, rep);
     }
     t.finish(rep);
+    rep.memory.frozen_growth = growth;
     for (us, i) in times {
         rep.slowest.push((name_text(c, ds[i].name()), us));
     }
@@ -442,6 +450,19 @@ fn check_sequential(o: &Options, c: &mut Checker, ds: &[Decl], rep: &mut Report)
     rep.s_entries = c.sess.len();
     if c.st.is_full() {
         store_full(c, rep);
+    }
+}
+
+/// The position of the kind of `d` in `report::GROWTH_KINDS`.
+fn growth_slot(d: &Decl) -> usize {
+    match d {
+        Decl::Axiom(_) => 0,
+        Decl::Defn(_) => 1,
+        Decl::Thm(_) => 2,
+        Decl::Opaque(_) => 3,
+        Decl::Quot(_) => 4,
+        Decl::Induct(_) => 5,
+        Decl::Mutual(_) => 6,
     }
 }
 
@@ -1324,6 +1345,7 @@ mod tests {
         assert_eq!(r.memory.full_need, 0);
         // The export has applications, so the frozen tier has `App` nodes.
         assert!(r.memory.frozen_nodes[rulean_store::Kind::App as usize] > 0);
+        assert!(r.memory.frozen_parse > 0);
     }
 
     #[test]

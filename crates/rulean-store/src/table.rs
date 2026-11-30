@@ -71,8 +71,12 @@ pub struct Table {
     epoch: u32,
     count: usize,
     mask: usize,
-    /// True if the table can take a load of up to 3/4 before it grows, and false for a load of up to 1/2.
+    /// True if the table takes a higher load before it grows, because a doubling would put the store over its budget (see `set_dense`).
     dense: bool,
+    /// True if the table can take a load of up to 3/4 before it grows, and false for a load of up to 1/2 (see `set_wide`).
+    wide: bool,
+    /// The largest count of values that the table holds before it grows. The modes and the capacity set it, so a new value costs one compare (see `grows_with`).
+    limit: usize,
 }
 
 /// The first capacity of a table. It is a power of two.
@@ -117,6 +121,8 @@ impl Table {
             count: 0,
             mask: cap - 1,
             dense: false,
+            wide: false,
+            limit: cap / 2,
         }
     }
 
@@ -149,23 +155,48 @@ impl Table {
         self.count == 0
     }
 
-    /// True if the table can take a load of up to 3/4 before it grows (see `set_dense`).
+    /// True if the table takes a higher load before it grows, because of the budget (see `set_dense`).
     pub fn is_dense(&self) -> bool {
         self.dense
     }
 
-    /// Lets the table take a load of up to 3/4 before it grows, in place of 1/2. A walk is then longer, but the table does not double. The store uses this mode when the doubling would put it over its budget (spec perf/17.6).
+    /// Lets the table take a higher load before it grows: 3/4 in place of 1/2, or 7/8 in place of 3/4 for a wide table. A walk is then longer, but the table does not double. The store uses this mode when the doubling would put it over its budget (spec perf/17.6).
     pub fn set_dense(&mut self) {
         self.dense = true;
+        self.set_limit();
     }
 
-    /// True if a table with `n` values must grow: the load is above 1/2, or above 3/4 in the dense mode.
-    pub fn grows_with(&self, n: usize) -> bool {
-        if self.dense {
-            n * 4 > self.capacity() * 3
+    /// True if the table takes a load of up to 3/4 before it grows (see `set_wide`).
+    pub fn is_wide(&self) -> bool {
+        self.wide
+    }
+
+    /// Lets the table take a load of up to 3/4 before it grows, in place of 1/2. The table keeps this mode when it grows. The store uses it for the frozen expressions, where a doubling of a large table holds the old and the new slots at the same time (spec perf/20.5.2).
+    pub fn set_wide(&mut self) {
+        self.wide = true;
+        self.set_limit();
+    }
+
+    /// Sets `limit` from the capacity and the modes. The capacity is a power of two and at least `FIRST_CAPACITY`, so each fraction is exact.
+    fn set_limit(&mut self) {
+        let cap = self.capacity();
+        self.limit = if self.dense && self.wide {
+            cap - cap / 8
+        } else if self.dense || self.wide {
+            cap - cap / 4
         } else {
-            n * 2 > self.capacity()
-        }
+            cap / 2
+        };
+    }
+
+    /// True if a table with `n` values must grow: the load is above 1/2, above 3/4 in the dense or the wide mode, or above 7/8 in the two modes.
+    pub fn grows_with(&self, n: usize) -> bool {
+        n > self.limit
+    }
+
+    /// True if `n` values are a load above 1/2 and `n - 1` values are not. A store that has a budget looks at the budget at this value also for a wide table, so the nodes before the growth at 3/4 also count against the budget (see `set_dense`). This is true for one value of `n` only, so the store does not measure its memory at each new node.
+    pub fn crosses_half(&self, n: usize) -> bool {
+        n == self.capacity() / 2 + 1
     }
 
     /// The number of slots.
@@ -219,7 +250,7 @@ impl Table {
             self.slots[pos] = Slot { hash, value };
         }
         self.count += 1;
-        // The load stays at most 1/2, or at most 3/4 in the dense mode, so a walk always reaches a free slot.
+        // The load stays at most `limit`, which is at most 7/8 of the slots, so a walk always reaches a free slot.
         if self.grows_with(self.count) {
             self.grow();
         }
@@ -253,12 +284,15 @@ impl Table {
         self.count = 0;
     }
 
-    /// Doubles the capacity and puts each value again. The new table has the load of 1/2 again.
+    /// Doubles the capacity and puts each value again. The new table is not dense, and it keeps the wide mode.
     fn grow(&mut self) {
+        let wide = self.wide;
         let old = core::mem::replace(
             self,
             Table::with_capacity(self.capacity() * 2, self.use_epochs),
         );
+        self.wide = wide;
+        self.set_limit();
         let mut i = 0;
         while i < old.capacity() {
             if let Probe::Full(h, v) = old.get(i) {
@@ -337,5 +371,42 @@ mod tests {
             );
         }
         assert_eq!(find(&t, &keys, 48, 7).0, Some(48));
+    }
+
+    #[test]
+    fn wide_table_grows_at_three_quarters_and_stays_wide() {
+        let mut t = Table::with_capacity(64, false);
+        t.set_wide();
+        let mut keys = Vec::new();
+        for k in 0..48u64 {
+            let hash = (k * 2654435761) as u32;
+            let (_, pos) = find(&t, &keys, k, hash);
+            keys.push(k);
+            t.put(pos, hash, k as Raw);
+        }
+        // 48 values of 64 slots is a load of 3/4, so the table did not grow.
+        assert_eq!(t.capacity(), 64);
+        let (_, pos) = find(&t, &keys, 48, 7);
+        keys.push(48);
+        t.put(pos, 7, 48);
+        assert_eq!(t.capacity(), 128);
+        assert!(t.is_wide());
+        // The wide mode stays after the growth, and the dense mode adds a load of up to 7/8.
+        assert!(!t.grows_with(96));
+        assert!(t.grows_with(97));
+        t.set_dense();
+        assert!(!t.grows_with(112));
+        assert!(t.grows_with(113));
+        for k in 0..48u64 {
+            assert_eq!(
+                find(&t, &keys, k, (k * 2654435761) as u32).0,
+                Some(k as Raw)
+            );
+        }
+        assert_eq!(find(&t, &keys, 48, 7).0, Some(48));
+        // 128 slots: the value 65 crosses the load of 1/2, and the values 64 and 66 do not.
+        assert!(!t.crosses_half(64));
+        assert!(t.crosses_half(65));
+        assert!(!t.crosses_half(66));
     }
 }

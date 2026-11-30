@@ -663,6 +663,7 @@ fn memory_report(c: &Checker) -> MemoryReport {
         others: c.mem_others,
         full_need: c.st.full_need(),
         frozen_nodes: c.st.frozen_counts(),
+        ..MemoryReport::default()
     }
 }
 

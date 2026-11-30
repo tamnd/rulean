@@ -950,6 +950,30 @@ fn memory_budget_stops_the_check() {
 }
 
 #[test]
+fn engine_v_memory_counts_in_the_budget() {
+    // Engine V makes its tables at the first check, and the memory of the checker then includes them.
+    let mut t = T::new();
+    let (nat, zero) = t.nat();
+    t.c.v_on = true;
+    let m = t.c.memory();
+    assert!(t.c.vs.bytes() < 4096);
+    assert_eq!(add_many(&mut t, nat, zero, 10), None);
+    assert!(t.c.vs.stats.accepted > 0);
+    assert!(t.c.vs.bytes() > 0);
+    assert!(t.c.memory() >= m + t.c.vs.bytes());
+    // A budget without room for engine V: engine V does not check, and engine R accepts each declaration.
+    let mut t = T::new();
+    let (nat, zero) = t.nat();
+    t.c.v_on = true;
+    let m = t.c.memory();
+    t.c.set_max_memory(m + (64 << 20));
+    assert_eq!(add_many(&mut t, nat, zero, 10), None);
+    assert_eq!(t.c.vs.stats.accepted, 0);
+    assert!(t.c.vs.stats.declined > 0);
+    assert!(t.c.vs.bytes() < 4096);
+}
+
+#[test]
 fn heartbeat_limit_stops_the_check() {
     // The count of a declaration without a limit.
     let mut t = T::new();

@@ -804,6 +804,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             + lctx
             + memos
             + self.va.bytes()
+            + self.vs.bytes()
             + self.sess.bytes()
             + self.lparams.capacity() * core::mem::size_of::<NameId>()
     }

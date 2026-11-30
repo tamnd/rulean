@@ -149,7 +149,18 @@ Engine V does not reject a declaration. If the value check of engine V does not 
 
 The arena, the tables and the memos are kept across declarations. A fact of engine V is a fact about values. A value mentions only constants of the environment, which only grows, and canonical locals, whose type is in the value. So a fact stays true in a later declaration, and no fact needs the stamp of a declaration. Level parameters are names, and a fact with a level parameter is true for each level, so it is also true in a later declaration with the same names.
 
-The session is reset when the arena is larger than a limit. The first limit is 64 MiB, as in nano-lean, and the PR of the session measures other limits (18.4 shows that nano-lean gains 10% with 4096 MiB). Each worker has its own session, so the threads share no mutable state.
+The session is reset when the arena is larger than a limit. The first limit was 64 MiB, as in nano-lean (18.4 shows that nano-lean gains 10% with 4096 MiB). Each worker has its own session, so the threads share no mutable state. The table shows the cost of the limit `V_SESSION_BYTES` with `--engine V` and one thread. The limit of one check (`V_CHECK_BYTES`) is 1024 MiB in each row. The instructions are of one run, and the noise is about 3 G.
+
+| Limit | Init | Init RSS | Std | Std RSS |
+|---|---|---|---|---|
+| 128 MiB | 56.1 G | 702 MB | 102.3 G | 857 MB |
+| 256 MiB | 53.8 G | 927 MB | 99.8 G | 1128 MB |
+| 512 MiB | 53.2 G | 1031 MB | 97.1 G | 1342 MB |
+| 1024 MiB | 52.0 G | 1590 MB | 94.7 G | 1956 MB |
+
+Each halving of the limit costs 1% to 3% more instructions and saves 15% to 30% of the RSS. The limit is 512 MiB. The RSS of the same run changes by up to 0.5 GB on the test machine, so the RSS column shows a trend and not an exact cost.
+
+The memory of engine V counts in the budget of `--max-memory`. Engine V does not start a check when the budget does not have `V_SESSION_BYTES` free, and engine V releases all its memory when a check ends above the budget. Thus engine V never causes a memory limit error, and engine R checks the declaration in the memory that engine V released. With `--threads N`, each worker has a session, so the memory of engine V can be N times larger. The shared budget then stops engine V in the workers before the budget is full.
 
 ## 19.10 Limits
 

@@ -4,6 +4,32 @@ All changes that a user can see are in this file. The format follows Keep a Chan
 
 ## [Unreleased]
 
+## [0.8.16] - 2026-11-30
+
+### Added
+
+- Engine V, the value engine of spec perf/19. It runs only with `--engine V`. It has a value arena with hash-consed values (#298), the evaluation (#299), the inference and the equality (#300), and the complete whnf and equality rules (#309). Engine V only accepts. When it declines a check, the default engine does the check, so the default verdicts do not change.
+- The subcommand `rulean stats` gives the export measures of spec perf/20.4 (#302, #303).
+- The report gives the frozen nodes of the parse and the growth for each kind of declaration (#304).
+- The theorem tier of spec perf/20.5.1. The parse does not make a node for an expression line that only the value of one theorem reaches. The check of the theorem reads these lines again into the scratch tier (#308).
+
+### Changed
+
+- The in-process kernel uses engine F, as `rulean check` does (#281).
+- The store uses the free kind codes as more blocks of `App`, so the frozen tier can hold more than 2^27 applications (#294).
+- The session copies fewer nodes into the frozen tier (#306).
+- Engine V keys its memos on the pruned environment (#305), follows `is_def_eq_whnf` after lazy delta (#310), applies lambda and pi telescopes in one step (#312), interns neutral values in one step (#313), compares the arguments first and keeps a memo for atoms (#315). On Init, the run of engine V with `--report` goes down to 52.6 G instructions.
+- The check computes the axiom tally only when the JSON report or `--axioms` needs it (#314).
+- The parsers make an application node without the front cache of `mk_app`, because each export line makes a new node. On Init, the parse goes from 8.6 G to 8.3 G instructions (#315).
+
+### Fixed
+
+- The frozen table can take a load of 3/4 near the memory budget. Before this change, the doubling of the table went above the budget on Mathlib (#295).
+
+### Documentation
+
+- The spec has the new sections perf/18 (the rival benchmark), perf/19 (engine V) and perf/20 (the memory of the export terms) (#297, #301, #307).
+
 ## [0.8.15] - 2026-11-29
 
 ### Added
@@ -592,7 +618,8 @@ All changes that a user can see are in this file. The format follows Keep a Chan
 - `cargo xtask subset` checks that the core crates stay in the Aeneas subset of spec 10.6. `cargo xtask all` runs it.
 - The core crates declare `#![forbid(unsafe_code)]`.
 
-[Unreleased]: https://github.com/tamnd/rulean/compare/v0.8.15...HEAD
+[Unreleased]: https://github.com/tamnd/rulean/compare/v0.8.16...HEAD
+[0.8.16]: https://github.com/tamnd/rulean/compare/v0.8.15...v0.8.16
 [0.8.15]: https://github.com/tamnd/rulean/compare/v0.8.14...v0.8.15
 [0.8.14]: https://github.com/tamnd/rulean/compare/v0.8.13...v0.8.14
 [0.8.13]: https://github.com/tamnd/rulean/compare/v0.8.12...v0.8.13

@@ -67,6 +67,11 @@ pub struct Options {
 }
 
 impl Options {
+    /// True if the run must compute the axioms of the theorems: for the JSON report, and for the policy of `--axioms`. The text output does not show them.
+    pub fn needs_axioms(&self) -> bool {
+        self.report.is_some() || self.json || self.axioms.is_some()
+    }
+
     /// The memory budget of the run in bytes: the value of `--max-memory`, or else 0.8 times the physical memory.
     pub fn memory_budget(&self) -> usize {
         self.max_memory.unwrap_or_else(limits::default_max_memory)
@@ -484,7 +489,7 @@ fn check_sequential(
     rep: &mut Report,
     mut lazy: Option<&mut tier::Lazy>,
 ) {
-    let mut t = Tally::new();
+    let mut t = Tally::new(o);
     // The position of the next theorem among the theorems of `ds`.
     let mut thm = 0;
     let mut times: Vec<(u64, usize)> = Vec::new();
@@ -505,7 +510,7 @@ fn check_sequential(
         }
         let mut set = None;
         let fault = match lazy.as_deref_mut() {
-            Some(z) => match tier_add(c, d, k, z, ds, &mut t.ax, &mut set) {
+            Some(z) => match tier_add(c, d, k, z, ds, t.axioms(), &mut set) {
                 Ok(f) => f,
                 Err(e) => {
                     rep.code = if c.st.is_full() {
@@ -567,10 +572,10 @@ fn tier_add(
     k: usize,
     z: &mut tier::Lazy,
     ds: &[Decl],
-    ax: &mut Axioms,
+    mut ax: Option<&mut Axioms>,
     set: &mut Option<u32>,
 ) -> Result<Option<rulean_core::tc::Fault>, String> {
-    let mut fault = tier_once(c, d, k, z, ax, set)?;
+    let mut fault = tier_once(c, d, k, z, ax.as_deref_mut(), set)?;
     let mut rounds = 0;
     while fault.is_some() && !c.lazy_need.is_empty() && rounds < TIER_ROUNDS {
         rounds += 1;
@@ -587,7 +592,7 @@ fn tier_add(
             break;
         }
         z.retries += 1;
-        fault = tier_once(c, d, k, z, ax, set)?;
+        fault = tier_once(c, d, k, z, ax.as_deref_mut(), set)?;
     }
     Ok(fault)
 }
@@ -598,7 +603,7 @@ fn tier_once(
     d: &Decl,
     k: usize,
     z: &mut tier::Lazy,
-    ax: &mut Axioms,
+    ax: Option<&mut Axioms>,
     set: &mut Option<u32>,
 ) -> Result<Option<rulean_core::tc::Fault>, String> {
     match d {
@@ -606,7 +611,9 @@ fn tier_once(
             c.st.set_scratch(true);
             let v = z.read(&mut c.st, k)?;
             z.reads += 1;
-            *set = Some(ax.value_set(&c.st, &c.env, v));
+            if let Some(ax) = ax {
+                *set = Some(ax.value_set(&c.st, &c.env, v));
+            }
             let mut t2 = t.clone();
             t2.value = v;
             Ok(c.add_decl(&Decl::Thm(t2)))
@@ -643,30 +650,39 @@ fn keep_slowest(times: &mut Vec<(u64, usize)>, x: (u64, usize)) {
     times.truncate(SLOWEST);
 }
 
-/// The quarantine and the axioms of the accepted declarations. `step` reads the constants that the last accepted declaration added.
+/// The quarantine and the axioms of the accepted declarations. `step` reads the constants that the last accepted declaration added. If the run does not need the axioms (`Options::needs_axioms`), the tally does not compute them, because a walk of each declaration costs about 3% of the run.
 struct Tally {
     seen: usize,
+    need: bool,
     ax: Axioms,
     used: BTreeSet<String>,
     outside: Option<String>,
 }
 
 impl Tally {
-    fn new() -> Tally {
+    fn new(o: &Options) -> Tally {
         Tally {
             seen: 0,
+            need: o.needs_axioms(),
             ax: Axioms::new(),
             used: BTreeSet::new(),
             outside: None,
         }
     }
 
+    /// The axiom sets, if the run needs them.
+    fn axioms(&mut self) -> Option<&mut Axioms> {
+        if self.need { Some(&mut self.ax) } else { None }
+    }
+
     /// Reads the constants after the last call, up to the length of the environment.
     fn step(&mut self, o: &Options, c: &Checker, rep: &mut Report, set: Option<u32>) {
-        self.ax.update(&c.st, &c.env);
-        // The axioms of the value of a theorem in the theorem tier, which the environment does not keep.
-        if let Some(s) = set {
-            self.ax.join(c.env.len() as u32, s);
+        if self.need {
+            self.ax.update(&c.st, &c.env);
+            // The axioms of the value of a theorem in the theorem tier, which the environment does not keep.
+            if let Some(s) = set {
+                self.ax.join(c.env.len() as u32, s);
+            }
         }
         while self.seen < c.env.len() {
             self.seen += 1;
@@ -674,7 +690,7 @@ impl Tally {
             if ci.is_unsafe() || ci.is_partial_defn() {
                 rep.quarantine.push(name_text(c, ci.name));
             }
-            if matches!(ci.kind, ConstKind::Thm { .. }) {
+            if self.need && matches!(ci.kind, ConstKind::Thm { .. }) {
                 for a in self.ax.of_slot(self.seen as u32) {
                     let t = name_text(c, *a);
                     if self.outside.is_none()
@@ -777,7 +793,7 @@ fn check_parallel(o: &Options, c: &mut Checker, ds: &[Decl], rep: &mut Report) {
         rep.failed_decl = Some(n);
     }
     // The constants of the accepted declarations, in the order of the add stage. The cut gives `Tally` the environment after each declaration, as in a sequential run.
-    let mut t = Tally::new();
+    let mut t = Tally::new(o);
     for &end in plan.ends.iter().take(out.accepted as usize) {
         c.env.set_cut(end);
         t.step(o, c, rep, None);
@@ -1649,7 +1665,10 @@ mod tests {
         let path = std::env::temp_dir().join(format!("rulean-tier-{}.ndjson", std::process::id()));
         std::fs::write(&path, &text).expect("write the export");
         let p = path.to_string_lossy().into_owned();
-        let o = Options::default();
+        let o = Options {
+            json: true,
+            ..Options::default()
+        };
         let r = check_reader(&o, text.as_bytes(), 0, Some(&p))
             .expect("no read error")
             .report;
@@ -1664,7 +1683,15 @@ mod tests {
     #[test]
     fn axiom_policy() {
         let text = theorem_with_axiom();
+        // The text output does not show the axioms, so a run without a report does not compute them.
         let r = run_on(&text, &Options::default());
+        assert_eq!(r.code, Code::Accept, "{:?}", r.error);
+        assert!(r.axioms_used.is_empty());
+        let o = Options {
+            json: true,
+            ..Options::default()
+        };
+        let r = run_on(&text, &o);
         assert_eq!(r.code, Code::Accept, "{:?}", r.error);
         assert_eq!(r.axioms_used, vec!["A".to_owned(), "h".to_owned()]);
         let o = Options {

@@ -10,7 +10,7 @@ use rulean_store::{Base, Expr, ExprId, Literal};
 use crate::pin::PIN_NAT;
 use crate::source::Source;
 use crate::tc::Checker;
-use crate::veval::{V_MAX_DEPTH, eq_slot};
+use crate::veval::{V_MAX_DEPTH, V_RED_DEPTH, eq_slot};
 use crate::vvalue::{Slot, VClo, VHead, VId, VNode, VSpine};
 use crate::{expr, level};
 
@@ -46,14 +46,16 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             self.vs.stats.eq_hits += 1;
             return self.vs.eqs[slot].r == 1;
         }
-        if self.vs.depth >= V_MAX_DEPTH {
+        if self.vs.depth >= V_MAX_DEPTH || self.vs.rdepth >= V_RED_DEPTH {
             self.v_stop();
             return false;
         }
         self.vs.stats.eqs += 1;
         self.vs.depth += 1;
+        self.vs.rdepth += 1;
         let r = self.v_eq_core(a, b, d);
         self.vs.depth -= 1;
+        self.vs.rdepth -= 1;
         if !self.vs.bad {
             self.vs.eq_fills += 1;
             self.vs.eqs[slot].a = x.0;

@@ -55,6 +55,8 @@ A head is a local, a constant with its levels, or a stuck projection.
 
 A closure is the tuple (body term, environment, level substitution, typed). A spine is a hash-consed list of argument values. An environment is a hash-consed list of values, where bound variable 0 is the head of the list.
 
+An environment of at most 64 entries is one run of an array, so a read is one index. A larger environment is a chain of frames of 64 entries, and the entries above the last full frame are nodes with links. The form depends only on the length, so two environments with the same entries have the same handle. A push makes at most one frame of 64 entries, and a read follows at most 63 links and then one link for each frame. Before this change, each push copied the full environment. A chain of `n` binders then cost `n^2` copies, and on the perf tests `beta-ladder`, `app-lam` and `let-ladder` engine V used 74.7 G, 38.6 G and 5.3 G instructions. With the frames, these tests use 4.8 G, 0.13 G and 0.07 G.
+
 A level substitution has a handle. The handle 0 is the identity. `eval` of a `Sort` or a `Const` applies the substitution to the levels with a memo at (level, substitution), so the instantiation of the levels of a constant makes no term.
 
 The hash-cons tables use `rulean_store::Table`. The hash of a node mixes the kind and the handles of its fields, so a hash costs a fixed number of instructions.
@@ -121,6 +123,7 @@ The type of a value (for proof irrelevance, structure eta and the unit-like rule
 - `Nat` and `String`: the binary operations of `Nat` on two literals use `rulean-nat`, with the same rules as engine R (spec 05.5). A `String` literal is a constructor application only where a step needs it.
 - Large numbers: a result of a `Nat` operation with more than 2 limbs is a `Big(i)` value. The number is item `i` of a list of the arena, and it does not go into the store. Thus the store does not hash and keep each step of a long computation on large numbers. The arena list is cleared with the arena. Two literals compare their numbers, and a `Big` value has the type `Nat`. On the Arena test `perf/gf3-matrix-product`, this change decreases the time of engine V from 21.6 G to 18.0 G instructions, and engine F alone uses 18.7 G.
 - The operations read the operands by handle (zero, a number of the store or a number of the arena), and they do not copy a number.
+- Unfold memo: the result of one delta step on a neutral value goes into the memo slot of the value. A `Neu` value does not use the slot of `Susp` values, so the record does not get larger. On Init, the unfolds decrease from 1.90 M to 1.38 M.
 
 The code is in `vwhnf.rs` and `vreduce.rs`. Iota, structure eta for a recursor, the K rule, the `Quot` steps and the `Nat` and `String` extensions are done. With these rules, engine V does not accept 103 of the 115872 checks of `init`, and the default engine checks these declarations again. Before the K rule, structure eta and the `String` rules, engine V did not accept 1301 checks.
 
@@ -152,7 +155,7 @@ The session is reset when the arena is larger than a limit. The first limit is 6
 
 - A declaration has a budget of values. When engine V uses the budget, it declines, and engine R checks the declaration.
 - Engine V counts heartbeats as engine R does, so that the rule of spec 09.6.4 can be measured. If engine V uses the heartbeats of the declaration, it declines.
-- The depth of the recursion has the limit of engine R (`max_rec_depth`).
+- The depth of the recursion has two limits. The nesting of all calls has the limit 32768, so a chain of thousands of `let` or beta redexes is checked by engine V. The nesting of `whnf`, `whnf_core` and `eq` has the limit 2048. A unary recursion on a large literal nests these calls once for each unit of the literal, and with this limit such a check stops early. With the limit 32768 for all calls, the 27 checks of Init that engine V does not accept stop after about 490 K steps and not 31 K steps, and Init costs 10 G more instructions.
 - Inductive types, quotients and the checks of the names stay in engine R. They are a small part of the time [U for Mathlib].
 
 ## 19.11 The place in the code

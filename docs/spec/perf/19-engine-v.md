@@ -61,7 +61,7 @@ The hash-cons tables use `rulean_store::Table`. The hash of a node mixes the kin
 
 ## 19.4 Evaluation
 
-`eval(term, env, sub)` gives a value. It reads the memo at (term, env, sub) first. The memo is a direct-mapped table with 2^20 entries, so it can lose an entry but it has no walk.
+`eval(term, env, sub)` gives a value. It reads the memo at (term, env, sub) first, where `env` is the environment of the term pruned as in 19.5. The memo is a direct-mapped table that starts with 2^12 entries and grows to 2^20 entries when it fills, so it can lose an entry but it has no walk.
 
 | Term | Value |
 |---|---|
@@ -80,13 +80,15 @@ The hash-cons tables use `rulean_store::Table`. The hash of a node mixes the kin
 
 A closure keeps only the entries of its environment that its body reads. The mask of a term is the set of the loose bound variables of the term below 64, as a 64-bit word. A term with a loose bound variable at 64 or more keeps its full environment.
 
-The mask is not stored in the expression store, because the frozen tier of Mathlib has 268 M nodes, and 8 more bytes for each node is about 2 GiB. Engine V keeps the masks of the binder bodies that it reads in a direct-mapped table of the session at the key of the body term. A miss computes the mask with a walk of the body that stops at the loose range, which the store already keeps for each node (`loose_range`).
+The mask is not stored in the expression store, because the frozen tier of Mathlib has 268 M nodes, and 8 more bytes for each node is about 2 GiB. Engine V keeps the masks of the terms that it reads in a direct-mapped table of the session at the key of the term. A miss computes the mask from the masks of the children, and each child mask goes into the table. So a shared subterm is read once, and the cost is linear in the size of the term as a graph. A walk of the term as a tree, with a budget, costs more than the memos save, because `eval` and `infer` get the mask of each term that they read. The recursion stops at a term whose loose range is 0 or 1, which the store already keeps for each node (`loose_range`).
 
 The pruned environment has the same length as the loose range of the body. Each entry that the mask does not have is a hole. So the indices of the body do not change, and two closures that read the same values have the same environment handle.
 
+The memo key of `eval` and `infer` also holds the pruned environment of the term, and not the full environment. A term that is reached under two contexts that differ only in entries that the term does not read then has one memo entry. Without this, the Arena test `fueled-chain` is exponential in engine V: a subterm with 2 free variables is inferred again under thousands of environments, and `chain12_datF` costs 1 s against 4 ms in engine F. A cut of only the entries after the loose range is not sufficient, because the entries that differ are also inside the loose range. The pruned environment of a pair (environment, mask) goes into a direct-mapped table, so a second prune of the same pair does not build the list again.
+
 ## 19.6 Inference
 
-`infer(term, env, sub, depth)` gives the type of the term as a value. It has two modes, as the C++ kernel has. The check mode checks each part of the term. The infer mode only computes the type, and it uses the memo at (term, env, sub).
+`infer(term, env, sub, depth)` gives the type of the term as a value. It has two modes, as the C++ kernel has. The check mode checks each part of the term. The infer mode only computes the type, and it uses the memo at (term, env, sub), with the pruned environment of 19.5.
 
 | Term | Type |
 |---|---|

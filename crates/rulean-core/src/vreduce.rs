@@ -272,9 +272,12 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         let b = self.vs.stk.len();
         let n = self.vs.a.spine_push_args(sp, &mut self.vs.stk);
         let k = if n < np as usize { n } else { np as usize };
-        let s = self.vs.a.spine_append(VSpine::NIL, &self.vs.stk[b..b + k]);
+        let r = self
+            .vs
+            .a
+            .mk_neu(VHead::Const(c, ls), VSpine::NIL, &self.vs.stk[b..b + k]);
         self.vs.stk.truncate(b);
-        self.vs.a.mk(VNode::Neu(VHead::Const(c, ls), s))
+        r
     }
 
     /// The first constructor of the inductive type `n`.

@@ -405,7 +405,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
                 let e2 = self.vs.a.push_env_many(cur.env, &self.vs.stk[b..]);
                 self.vs.stk.truncate(b);
                 cur.env = e2;
-                self.v_eval_arg(p.dom, e2, cur.sub)
+                self.v_eval(p.dom, e2, cur.sub)
             } else {
                 VId::NONE
             };

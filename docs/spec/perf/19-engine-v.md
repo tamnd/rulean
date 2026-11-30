@@ -33,7 +33,7 @@ Each principle is in nano-lean (5cd4a25, `src/value_checker`) or in gruszka (edd
 
 ## 19.3 The values
 
-The values are in one arena for each worker. A handle is a `u32` index. The arena has no Rust closures, no `dyn`, no `Rc` and no `Cell`, so it is in the subset (spec 10.6). A memo slot is an entry of a side array with the same index as the value, so a write of a memo is a write of a `Vec` element.
+The values are in one arena for each worker. A handle is a `u32` index. The arena has no Rust closures, no `dyn`, no `Rc` and no `Cell`, so it is in the subset (spec 10.6). Each value has one record with the node, the four memo slots (`whnf_core`, `whnf`, the type and the forced value) and the open flag. Thus a read of a node and its memo touches one cache line, and not seven side arrays.
 
 | Kind | Fields |
 |---|---|
@@ -58,6 +58,8 @@ A closure is the tuple (body term, environment, level substitution, typed). A sp
 A level substitution has a handle. The handle 0 is the identity. `eval` of a `Sort` or a `Const` applies the substitution to the levels with a memo at (level, substitution), so the instantiation of the levels of a constant makes no term.
 
 The hash-cons tables use `rulean_store::Table`. The hash of a node mixes the kind and the handles of its fields, so a hash costs a fixed number of instructions.
+
+A neutral value is made in one step from a head, a spine prefix and the new arguments (`mk_neu`). The hash of the spine is computed from the prefix and the arguments, and the value table is probed with this hash. A spine node is made only on a miss. Before this change, each application to a neutral value made a spine node and then a value node, and most of the spine nodes were already in the table. On `init`, the instructions with `--engine V` decrease from 61.7 G to 60.3 G with this step, and to 58.1 G with the value records.
 
 ## 19.4 Evaluation
 
@@ -104,7 +106,7 @@ The memo key of `eval` and `infer` also holds the pruned environment of the term
 | `Lit` | the constant `Nat` or `String` |
 | `Proj s i e` | the type of the field `i` of the constructor of `s`, with the parameters of the type of `e` and the projections of `e` before `i` |
 
-The type of `App f a1 ... an` uses a pi cursor. When the codomain of a pi value is a pi term, the cursor keeps the term and the argument values that are not yet in an environment, and it goes to the next pi term without a value for the pi type between the arguments. The cursor evaluates a domain only in the check mode, where the domain is compared with the type of the argument. At the end, or at a codomain that is not a pi term, the cursor pushes the argument values in one step and evaluates the term. On `init`, the weak head normal form steps on the types of the arguments decrease from 2.96 M to 0.45 M.
+The type of `App f a1 ... an` uses a pi cursor. When the codomain of a pi value is a pi term, the cursor keeps the term and the argument values that are not yet in an environment, and it goes to the next pi term without a value for the pi type between the arguments. The cursor evaluates a domain only in the check mode, where the domain is compared with the type of the argument. The domain is evaluated with the memo of `eval`, and not with the argument path, because the same domain is read again for each application of the same function. At the end, or at a codomain that is not a pi term, the cursor pushes the argument values in one step and evaluates the term. On `init`, the weak head normal form steps on the types of the arguments decrease from 2.96 M to 0.45 M.
 
 The application of a typed closure to a value `w` gives the type of the body with `w` at the head of the environment, in the infer mode. In a comparison of two pi types, both sides get the same canonical local, so the infer memo finds the type that the check mode computed.
 

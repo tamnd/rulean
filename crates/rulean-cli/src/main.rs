@@ -40,6 +40,8 @@ commands:
                     example std or std,A.b (any by default; exit 5 if not)
                     --session on|off: keep the caches across declarations
                     (on by default)
+                    --session-copies <percent>: the largest number of nodes
+                    that the session copies, as a percent of the parse (25)
   diff <INPUT> --against <CMD>
                     check an export with rulean and with the command CMD, and
                     compare the verdicts (exit 0 if they are the same, 1 if not)

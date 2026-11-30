@@ -47,6 +47,8 @@ pub struct Options {
     pub confirm_all: bool,
     /// `--session off`: clear all caches at each declaration, as the official kernel does.
     pub no_session: bool,
+    /// `--session-copies PERCENT`: the largest number of nodes that the session copies into the frozen tier, as a percent of the nodes of the parse. `None` gives `SESSION_COPIES`.
+    pub session_copies: Option<u64>,
     /// The axioms that a theorem can use, from `--axioms`. None is `any`: each axiom is allowed.
     pub axioms: Option<Vec<String>>,
     /// `--threads N`: the number of workers of the check stage (spec 08.3). 0 and 1 give the sequential check.
@@ -67,6 +69,9 @@ impl Options {
         self.max_memory.unwrap_or_else(limits::default_max_memory)
     }
 }
+
+/// The default of `--session-copies`: the session copies at most this percent of the nodes of the parse into the frozen tier. On Init, 25 uses the same instructions as no limit and 37% less peak memory. 10 uses 4% more instructions.
+pub const SESSION_COPIES: u64 = 25;
 
 /// The axioms of `--axioms std` (spec 09.2).
 pub const STD_AXIOMS: [&str; 3] = ["propext", "Quot.sound", "Classical.choice"];
@@ -148,6 +153,12 @@ pub fn parse(args: &[String], olean: bool) -> Result<Options, String> {
                 "off" => o.no_session = true,
                 v => return Err(format!("unknown session mode `{v}`")),
             }
+        } else if is_option(a, "--session-copies") {
+            let v = value("--session-copies", a, &mut it)?;
+            o.session_copies = match v.parse::<u64>() {
+                Ok(n) if n <= 100_000 => Some(n),
+                _ => return Err(format!("bad percent `{v}` for --session-copies")),
+            };
         } else if is_option(a, "--axioms") {
             o.axioms = axiom_list(&value("--axioms", a, &mut it)?)?;
         } else if is_option(a, "--threads") {
@@ -378,6 +389,8 @@ pub(crate) fn check_export(
     c.v_on = o.engine_v;
     c.confirm_all = o.confirm_all;
     c.sess.on = !o.no_session;
+    let percent = o.session_copies.unwrap_or(SESSION_COPIES);
+    c.sess.copy_cap = (c.st.expr_total() as u64).saturating_mul(percent) / 100;
     rep.engine = c.engine;
     rep.confirm_all = o.confirm_all;
     if o.threads > 1 {

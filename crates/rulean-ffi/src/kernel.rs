@@ -152,8 +152,8 @@ enum Part {
 /// The largest memory of a mirror in bytes. Above it, the next call makes a new mirror, because the store keeps the terms of each declaration.
 const MAX_MIRROR_BYTES: usize = 2 << 30;
 
-/// The number of steps that the lazy walk before a check goes from the names of the declaration. A conversion of a constant costs much less than a pass of the check, so the walk converts some constants that the check does not use. In the smoke test of `lean-build`, 3 steps gave less time than 1, 2 or 4 steps, with a check that ran again after a lookup that did not agree.
-const PRELOAD_DEPTH: u32 = 3;
+/// The number of steps that the lazy walk before a check goes from the names of the declaration. With 0, the walk converts only these names, and the mirror converts each other constant at its first lookup (spec perf/06.4). An earlier form used 3 steps, because a lookup that did not agree made the check run again. Since the lookup at first use, the check does not run again, so a step of the walk only converts constants that the check can leave unused.
+const PRELOAD_DEPTH: u32 = 0;
 
 /// The number of steps that a walk of the source goes from a name that the check looks up (`Kernel::load`, spec perf/06.2). The check does not run again after a lookup, so the walk converts only the constants that the check uses.
 const LOAD_DEPTH: u32 = 0;

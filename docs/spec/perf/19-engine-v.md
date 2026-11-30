@@ -220,3 +220,63 @@ Before the bounded compare of 19.8 step 6, the gates also passed (52.93 G, 140.8
 | V8 | the decision on the default engine with the gates of 19.13 | the gates |
 
 Each step is a PR. A step that makes the default engine slower is not merged. Before V8, engine V ran only with `--engine V`, so the default verdicts and counts did not change. V8 makes engine V the first engine of the default `rulean check`. The work count of the report (spec 08.7.4) then includes the work count of engine V.
+
+## 19.15 The profile of step V7
+
+Step V7 measured `init` with engine V as the default engine (main at 6b37e94, one thread, `--report /dev/null`). The total is 52.5 G. The parse is 8.3 G, so the check is about 44 G. The report gives 42.0 M work counts of engine V (`VStats::work`), so the check uses about 1000 instructions for each work count.
+
+### 19.15.1 The time of the check
+
+The table gives the self time of the functions of the check thread, from `sample` at 1 ms.
+
+| Function | Self time |
+|---|---|
+| `v_eval` (the eval memo, the last-result memo and their probes) | 12.3% |
+| `mk_neu` (the hash, the probe and the spine copy of a neutral value) | 9.3% |
+| `push_env` (the copy and the probe of a flat frame) | 9.0% |
+| `v_infer` | 6.2% |
+| `v_mask_at` and `v_agree` | 9.6% |
+| `v_eval_node` and `mk` | 8.3% |
+| `env_of`, `v_prune_at`, `push_env_many` and `flat_insert` | 7.1% |
+| `Axioms::of_expr` (the axioms of the report) | 3.8% |
+
+No function has more than 13%. The environments (push, prune, agree and the masks) together use about 26%.
+
+The inclusive time gives the same result from the other side. `v_infer` holds 77% of the check thread. In `v_infer`, 45% is the compare of the type of each argument with the domain of the pi type (the check mode of 19.6), and 65% of that compare is `v_eval` under `v_eq`. The compare of the inferred type with the declared type at the end of a declaration is 3%.
+
+### 19.15.2 The compares of the check mode
+
+A count in a local build gives the result of each compare of the check mode on `init`:
+
+| Result | Compares | Work |
+|---|---|---|
+| The same handle | 8332399 | 0.1% |
+| A hit of the equality cache | 915382 | 5.6% |
+| Equal by structure, before lazy delta | 649175 | 82.7% |
+| Lazy delta, proof irrelevance, a projection or eta | 36166 | 11.5% |
+
+Of all these compares, 207 give false, and engine V then declines. So 84% of the compares cost nothing, and the structural compares use most of the work. Of the structural compares, 378245 are two pi values and 236679 are two neutral values with the same head. The first argument that has a different handle is a suspended domain in 208320 compares, a neutral value with a different head in 139480, a typed closure in 125249 and a pi value with a different body term in 86660.
+
+### 19.15.3 The designs that were measured
+
+Each design was measured on `init` and `std` against main. None of them is faster, so none is merged.
+
+| Design | `init` | `std` | Reason |
+|---|---|---|---|
+| main | 52.5 G | 95.6 G | |
+| A push is one node, and a frame starts at each multiple of 8, 16 or 64 entries | 58.0 G to 59.9 G | 107.4 G to 108.2 G | A pruned environment of `n` entries makes `n` nodes, and a read walks the nodes. |
+| A push is one node, and a pruned environment stays a flat frame | 57.9 G | 105.3 G | A read of bound variable `i` walks `i` nodes, and the reads of bound variables are more frequent than the pushes. |
+| The domains of pi values, lambda values and `let` values are values, not `Susp` | 53.3 G | 94.9 G | The suspended domains go away, but the same compares then stop at a typed closure. The work count goes up by 3%. |
+| Only the domains of pi values are values | 51.5 G | 94.7 G | `init` is 2% faster, but `std` changes less than 1%, and the perf set is 0.4 G slower. |
+
+The flat frames of 19.5 stay. A push copies the frame, but a read of a bound variable is one load, and the reads are the more frequent operation.
+
+### 19.15.4 What the profile shows
+
+The profile shows no single hot spot. The rivals of 18.4 use the same method: hash-consed values, pruned environments with masks, memos keyed by the environment, and a session across declarations. nano-lean also has these parts, so the factor of about 2 against its value core is the cost of each operation, not the number of operations. The causes are the handles into arrays with a bounds check at each read, the overflow checks of the release profile, and the hash and the probe of each new value.
+
+The goal of 18.5 stays open. The next steps go to the larger parts of the cost:
+
+- The parse is 8.3 G of `init`, against 2.6 G for the import of nano-lean. The hash-cons of the export nodes (`mk_app_once` and `probe`) is 42% of the parse time.
+- The axioms of the report walk each declaration again, and a shared subterm is walked once for each declaration.
+- The structural compares of the check mode are 32% of the work of engine V. A compare that knows that the two values come from the same term in agreeing environments can stop early.

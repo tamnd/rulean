@@ -293,7 +293,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
     }
 
     /// True if the recursor of the slot has the same number of universe parameters as the first type of its group, so its motive is in `Prop` only. A missing type gives true, so the caller does no eta.
-    fn rec_into_prop_only(&mut self, rec_slot: u32) -> bool {
+    pub(crate) fn rec_into_prop_only(&mut self, rec_slot: u32) -> bool {
         let c = self.env.at(rec_slot);
         let first = match &c.kind {
             ConstKind::Rec(r) => r.all.first().copied(),

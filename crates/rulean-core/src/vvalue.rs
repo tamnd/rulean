@@ -7,6 +7,7 @@
 //! The arena keeps its nodes across declarations. `reset` removes all nodes, and the session calls it when the arena is larger than its limit.
 
 use alloc::vec::Vec;
+use rulean_nat::Nat;
 use rulean_store::hash;
 use rulean_store::ids::Raw;
 use rulean_store::table::{Probe, Table};
@@ -66,6 +67,8 @@ pub struct VClo {
     pub env: VEnv,
     pub sub: VSub,
     pub typed: bool,
+    /// True if the body reads its bound variable.
+    pub reads: bool,
 }
 
 /// A value (spec perf/19.3).
@@ -82,23 +85,25 @@ pub enum VNode {
     Small(u32, u32),
     /// A `Nat` literal of 2^63 or more, or a `String` literal.
     Lit(Literal),
+    /// A `Nat` literal that a `Nat` operation of engine V made, at an index of the number array of the arena. The number is not interned in the store, so an intermediate result of a long computation does not stay in the store, and it is not hashed. The arena drops it at its reset.
+    Big(u32),
     /// A term that is not evaluated yet, with its environment and its level substitution. The domain of a lambda has this form. Its value is `eval` of the three fields.
     Susp(ExprId, VEnv, VSub),
     /// An entry of an environment that no body reads. A read of a hole is a fault.
     Hole,
 }
 
+/// An environment is a run of `env_data`: bound variable `i` is entry `start + i`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct EnvNode {
-    head: VId,
-    tail: VEnv,
+    start: u32,
     len: u32,
 }
 
+/// A spine is a run of `spine_data`: argument `i` is entry `start + i`, the first argument first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct SpineNode {
-    arg: VId,
-    prefix: VSpine,
+    start: u32,
     len: u32,
 }
 
@@ -140,14 +145,23 @@ pub struct VArena {
     types: Vec<u32>,
     forced: Vec<u32>,
     envs: Vec<EnvNode>,
+    /// The hash of the entries of each environment before the last step of the hash, so that a push extends it.
     env_hashes: Vec<u32>,
+    env_data: Vec<VId>,
     spines: Vec<SpineNode>,
+    /// The hash of the arguments of each spine before the last step of the hash, so that an append extends it.
     spine_hashes: Vec<u32>,
+    spine_data: Vec<VId>,
     subs: Vec<SubNode>,
     value_table: Table,
     env_table: Table,
     spine_table: Table,
     sub_table: Table,
+    /// The numbers of the `Big` values, and their bytes.
+    bigs: Vec<Nat>,
+    big_bytes: usize,
+    /// The handle of the hole value, or `VId::NONE` before its first use after a reset.
+    hole_v: VId,
     /// The limit of the count of values. At the limit `full` is true, and the caller stops at its next test.
     limit: usize,
 }
@@ -195,6 +209,7 @@ pub fn node_hash(n: VNode) -> u32 {
         VNode::Lam(d, c) => mix_clo(hash::mix(SEED_LAM, d.0), c),
         VNode::Neu(x, s) => hash::mix(mix_head(SEED_NEU, x), s.0),
         VNode::Small(lo, hi) => hash::mix(hash::mix(SEED_SMALL, lo), hi),
+        VNode::Big(i) => hash::mix(hash::mix(SEED_SMALL, 0x42), i),
         VNode::Lit(Literal::Nat(n)) => hash::mix(hash::mix(SEED_LIT, 0), n.0),
         VNode::Lit(Literal::Str(s)) => hash::mix(hash::mix(SEED_LIT, 1), s.0),
         VNode::Susp(e, env, sub) => {
@@ -222,13 +237,18 @@ impl VArena {
             forced: Vec::new(),
             envs: Vec::new(),
             env_hashes: Vec::new(),
+            env_data: Vec::new(),
             spines: Vec::new(),
             spine_hashes: Vec::new(),
+            spine_data: Vec::new(),
             subs: Vec::new(),
             value_table: Table::new(false),
             env_table: Table::new(false),
             spine_table: Table::new(false),
             sub_table: Table::new(false),
+            bigs: Vec::new(),
+            big_bytes: 0,
+            hole_v: VId::NONE,
             limit,
         };
         a.push_identity();
@@ -253,13 +273,18 @@ impl VArena {
         self.forced.truncate(0);
         self.envs.truncate(0);
         self.env_hashes.truncate(0);
+        self.env_data.truncate(0);
         self.spines.truncate(0);
         self.spine_hashes.truncate(0);
+        self.spine_data.truncate(0);
         self.subs.truncate(0);
+        self.bigs.truncate(0);
+        self.big_bytes = 0;
         self.value_table.clear();
         self.env_table.clear();
         self.spine_table.clear();
         self.sub_table.clear();
+        self.hole_v = VId::NONE;
         self.push_identity();
     }
 
@@ -278,7 +303,24 @@ impl VArena {
         }
     }
 
-    /// The number of bytes of the arrays and the tables, without the allocator overhead.
+    /// The bytes of the values, the environments, the spines and the table entries that are in use. A reset keeps the capacity of the arrays, so the limit of the session compares this count and not `bytes`.
+    pub fn live_bytes(&self) -> usize {
+        self.nodes.len() * core::mem::size_of::<VNode>()
+            + (self.hashes.len() + self.whnf_core.len() + self.whnf.len() + self.types.len()) * 4
+            + self.envs.len() * (core::mem::size_of::<EnvNode>() + 4)
+            + self.env_data.len() * 4
+            + self.spines.len() * (core::mem::size_of::<SpineNode>() + 4)
+            + self.spine_data.len() * 4
+            + self.subs.len() * core::mem::size_of::<SubNode>()
+            + (self.value_table.len()
+                + self.env_table.len()
+                + self.spine_table.len()
+                + self.sub_table.len())
+                * 16
+            + self.big_bytes
+    }
+
+    /// The bytes of the arrays and the tables, with their capacity.
     pub fn bytes(&self) -> usize {
         self.nodes.capacity() * core::mem::size_of::<VNode>()
             + (self.hashes.capacity()
@@ -287,12 +329,28 @@ impl VArena {
                 + self.types.capacity())
                 * 4
             + self.envs.capacity() * (core::mem::size_of::<EnvNode>() + 4)
+            + self.env_data.capacity() * 4
             + self.spines.capacity() * (core::mem::size_of::<SpineNode>() + 4)
+            + self.spine_data.capacity() * 4
             + self.subs.capacity() * core::mem::size_of::<SubNode>()
             + self.value_table.bytes()
             + self.env_table.bytes()
             + self.spine_table.bytes()
             + self.sub_table.bytes()
+            + self.big_bytes
+    }
+
+    /// A new `Big` value for the number `n`. Two calls with the same number give two values, so the equality of two `Big` values compares the numbers.
+    pub fn big(&mut self, n: Nat) -> VId {
+        let i = self.bigs.len() as u32;
+        self.big_bytes += n.limb_count() * 8 + core::mem::size_of::<Nat>();
+        self.bigs.push(n);
+        self.mk(VNode::Big(i))
+    }
+
+    /// The number of the `Big` value at index `i`.
+    pub fn big_nat(&self, i: u32) -> &Nat {
+        &self.bigs[i as usize]
     }
 
     /// The value of the node `n`: the handle of an equal node, or a new handle.
@@ -350,7 +408,10 @@ impl VArena {
 
     /// The hole value.
     pub fn hole(&mut self) -> VId {
-        self.mk(VNode::Hole)
+        if self.hole_v == VId::NONE {
+            self.hole_v = self.mk(VNode::Hole);
+        }
+        self.hole_v
     }
 
     /// The memo `slot` of `v`, or `VId::NONE`.
@@ -375,14 +436,12 @@ impl VArena {
         }
     }
 
-    /// The environment with `head` as bound variable 0 and `tail` after it.
+    /// The environment with `head` as bound variable 0 and `tail` after it. The entries of `tail` are copied, so the cost is the length of `tail`.
     pub fn push_env(&mut self, tail: VEnv, head: VId) -> VEnv {
-        let h = hash::finish(hash::mix(hash::mix(SEED_ENV, head.0), tail.0));
-        let node = EnvNode {
-            head,
-            tail,
-            len: self.env_len(tail) + 1,
-        };
+        let raw = hash::mix(self.env_raw_hash(tail), head.0);
+        let n = self.env_len(tail) + 1;
+        let t = self.env_start(tail);
+        let h = hash::finish(raw);
         let mut pos = self.env_table.start(h);
         let mut found = VEnv::NIL;
         let mut walking = true;
@@ -390,7 +449,12 @@ impl VArena {
             match self.env_table.get(pos) {
                 Probe::Free => walking = false,
                 Probe::Full(h2, x) => {
-                    if h2 == h && self.envs[x as usize] == node {
+                    let e = self.envs[x as usize];
+                    if h2 == h
+                        && e.len == n
+                        && self.env_data[e.start as usize] == head
+                        && self.env_runs_equal(e.start + 1, t, n - 1)
+                    {
                         found = VEnv(rulean_store::ids::low(x));
                         walking = false;
                     } else {
@@ -402,11 +466,106 @@ impl VArena {
         if found != VEnv::NIL {
             return found;
         }
+        let start = self.env_data.len() as u32;
+        self.env_data.push(head);
+        let mut i = 0;
+        while i + 1 < n {
+            let x = self.env_data[(t + i) as usize];
+            self.env_data.push(x);
+            i += 1;
+        }
+        self.env_insert(pos, h, raw, start, n)
+    }
+
+    /// The environment with the entries `xs`, where `xs[i]` is bound variable `i`.
+    pub fn env_of(&mut self, xs: &[VId]) -> VEnv {
+        let n = xs.len() as u32;
+        if n == 0 {
+            return VEnv::NIL;
+        }
+        let mut raw = SEED_ENV;
+        let mut k = xs.len();
+        while k > 0 {
+            k -= 1;
+            raw = hash::mix(raw, xs[k].0);
+        }
+        let h = hash::finish(raw);
+        let mut pos = self.env_table.start(h);
+        let mut found = VEnv::NIL;
+        let mut walking = true;
+        while walking {
+            match self.env_table.get(pos) {
+                Probe::Free => walking = false,
+                Probe::Full(h2, x) => {
+                    let e = self.envs[x as usize];
+                    if h2 == h && e.len == n && self.env_run_is(e.start, xs) {
+                        found = VEnv(rulean_store::ids::low(x));
+                        walking = false;
+                    } else {
+                        pos = self.env_table.next(pos);
+                    }
+                }
+            }
+        }
+        if found != VEnv::NIL {
+            return found;
+        }
+        let start = self.env_data.len() as u32;
+        let mut i = 0;
+        while i < xs.len() {
+            self.env_data.push(xs[i]);
+            i += 1;
+        }
+        self.env_insert(pos, h, raw, start, n)
+    }
+
+    /// Adds the environment of the run (`start`, `n`) at the free position `pos` of the table.
+    fn env_insert(&mut self, pos: usize, h: u32, raw: u32, start: u32, n: u32) -> VEnv {
         let e = VEnv(self.envs.len() as u32);
-        self.envs.push(node);
-        self.env_hashes.push(h);
+        self.envs.push(EnvNode { start, len: n });
+        self.env_hashes.push(raw);
         self.env_table.put(pos, h, e.0 as Raw);
         e
+    }
+
+    /// The hash of the entries of `env` before the last step.
+    fn env_raw_hash(&self, env: VEnv) -> u32 {
+        if env == VEnv::NIL {
+            SEED_ENV
+        } else {
+            self.env_hashes[env.0 as usize]
+        }
+    }
+
+    /// The first entry of the run of `env` in `env_data`, or 0 for the empty environment.
+    fn env_start(&self, env: VEnv) -> u32 {
+        if env == VEnv::NIL {
+            0
+        } else {
+            self.envs[env.0 as usize].start
+        }
+    }
+
+    /// True if the runs of `n` entries at `a` and at `b` are equal.
+    fn env_runs_equal(&self, a: u32, b: u32, n: u32) -> bool {
+        let mut i = 0;
+        let mut same = true;
+        while same && i < n {
+            same = self.env_data[(a + i) as usize] == self.env_data[(b + i) as usize];
+            i += 1;
+        }
+        same
+    }
+
+    /// True if the run at `start` holds the entries `xs`.
+    fn env_run_is(&self, start: u32, xs: &[VId]) -> bool {
+        let mut i = 0;
+        let mut same = true;
+        while same && i < xs.len() {
+            same = self.env_data[start as usize + i] == xs[i];
+            i += 1;
+        }
+        same
     }
 
     /// The number of entries of `env`.
@@ -418,38 +577,35 @@ impl VArena {
         }
     }
 
-    /// Bound variable 0 of a nonempty `env`.
-    pub fn env_head(&self, env: VEnv) -> VId {
-        self.envs[env.0 as usize].head
-    }
-
-    /// The entries of a nonempty `env` after bound variable 0.
-    pub fn env_tail(&self, env: VEnv) -> VEnv {
-        self.envs[env.0 as usize].tail
-    }
-
     /// Bound variable `i` of `env`, or `VId::NONE` if `env` has at most `i` entries.
     pub fn env_get(&self, env: VEnv, i: u32) -> VId {
         if i >= self.env_len(env) {
             return VId::NONE;
         }
-        let mut e = env;
-        let mut k = 0;
-        while k < i {
-            e = self.envs[e.0 as usize].tail;
-            k += 1;
-        }
-        self.envs[e.0 as usize].head
+        self.env_data[(self.envs[env.0 as usize].start + i) as usize]
     }
 
     /// The spine `prefix` with `arg` after its last argument.
     pub fn push_spine(&mut self, prefix: VSpine, arg: VId) -> VSpine {
-        let h = hash::finish(hash::mix(hash::mix(SEED_SPINE, arg.0), prefix.0));
-        let node = SpineNode {
-            arg,
-            prefix,
-            len: self.spine_len(prefix) + 1,
-        };
+        self.spine_append(prefix, &[arg])
+    }
+
+    /// The spine `prefix` with the arguments `xs` after its last argument. The arguments of `prefix` are copied, so the cost is the length of the result.
+    pub fn spine_append(&mut self, prefix: VSpine, xs: &[VId]) -> VSpine {
+        let m = xs.len() as u32;
+        if m == 0 {
+            return prefix;
+        }
+        let lp = self.spine_len(prefix);
+        let n = lp + m;
+        let p = self.spine_start(prefix);
+        let mut raw = self.spine_raw_hash(prefix);
+        let mut k = 0;
+        while k < xs.len() {
+            raw = hash::mix(raw, xs[k].0);
+            k += 1;
+        }
+        let h = hash::finish(raw);
         let mut pos = self.spine_table.start(h);
         let mut found = VSpine::NIL;
         let mut walking = true;
@@ -457,7 +613,12 @@ impl VArena {
             match self.spine_table.get(pos) {
                 Probe::Free => walking = false,
                 Probe::Full(h2, x) => {
-                    if h2 == h && self.spines[x as usize] == node {
+                    let e = self.spines[x as usize];
+                    if h2 == h
+                        && e.len == n
+                        && self.spine_run_is(e.start + lp, xs)
+                        && self.spine_runs_equal(e.start, p, lp)
+                    {
                         found = VSpine(rulean_store::ids::low(x));
                         walking = false;
                     } else {
@@ -469,11 +630,63 @@ impl VArena {
         if found != VSpine::NIL {
             return found;
         }
-        let s = VSpine(self.spines.len() as u32);
-        self.spines.push(node);
-        self.spine_hashes.push(h);
-        self.spine_table.put(pos, h, s.0 as Raw);
-        s
+        let start = self.spine_data.len() as u32;
+        let mut i = 0;
+        while i < lp {
+            let x = self.spine_data[(p + i) as usize];
+            self.spine_data.push(x);
+            i += 1;
+        }
+        k = 0;
+        while k < xs.len() {
+            self.spine_data.push(xs[k]);
+            k += 1;
+        }
+        let sp = VSpine(self.spines.len() as u32);
+        self.spines.push(SpineNode { start, len: n });
+        self.spine_hashes.push(raw);
+        self.spine_table.put(pos, h, sp.0 as Raw);
+        sp
+    }
+
+    /// The hash of the arguments of `sp` before the last step.
+    fn spine_raw_hash(&self, sp: VSpine) -> u32 {
+        if sp == VSpine::NIL {
+            SEED_SPINE
+        } else {
+            self.spine_hashes[sp.0 as usize]
+        }
+    }
+
+    /// The first entry of the run of `sp` in `spine_data`, or 0 for the empty spine.
+    fn spine_start(&self, sp: VSpine) -> u32 {
+        if sp == VSpine::NIL {
+            0
+        } else {
+            self.spines[sp.0 as usize].start
+        }
+    }
+
+    /// True if the runs of `n` arguments at `a` and at `b` are equal.
+    fn spine_runs_equal(&self, a: u32, b: u32, n: u32) -> bool {
+        let mut i = 0;
+        let mut same = true;
+        while same && i < n {
+            same = self.spine_data[(a + i) as usize] == self.spine_data[(b + i) as usize];
+            i += 1;
+        }
+        same
+    }
+
+    /// True if the run at `start` holds the arguments `xs`.
+    fn spine_run_is(&self, start: u32, xs: &[VId]) -> bool {
+        let mut i = 0;
+        let mut same = true;
+        while same && i < xs.len() {
+            same = self.spine_data[start as usize + i] == xs[i];
+            i += 1;
+        }
+        same
     }
 
     /// The number of arguments of `sp`.
@@ -485,51 +698,33 @@ impl VArena {
         }
     }
 
-    /// The last argument of a nonempty `sp`.
-    pub fn spine_last(&self, sp: VSpine) -> VId {
-        self.spines[sp.0 as usize].arg
+    /// Argument `i` of `sp`, the first argument at 0. `i` must be less than the length of `sp`.
+    pub fn spine_arg(&self, sp: VSpine, i: u32) -> VId {
+        self.spine_data[(self.spines[sp.0 as usize].start + i) as usize]
     }
 
-    /// The arguments of a nonempty `sp` before its last argument.
-    pub fn spine_prefix(&self, sp: VSpine) -> VSpine {
-        self.spines[sp.0 as usize].prefix
+    /// The last argument of a nonempty `sp`.
+    pub fn spine_last(&self, sp: VSpine) -> VId {
+        let n = self.spines[sp.0 as usize];
+        self.spine_data[(n.start + n.len - 1) as usize]
     }
 
     /// Adds the arguments of `sp` at the end of `out`, the first argument first. It gives the number of arguments.
     pub fn spine_push_args(&self, sp: VSpine, out: &mut Vec<VId>) -> usize {
-        let b = out.len();
-        let n = self.spine_len(sp) as usize;
+        let n = self.spine_len(sp);
+        let start = self.spine_start(sp);
         let mut i = 0;
         while i < n {
-            out.push(VId::NONE);
+            out.push(self.spine_data[(start + i) as usize]);
             i += 1;
         }
-        let mut s = sp;
-        let mut k = n;
-        while k > 0 {
-            k -= 1;
-            out[b + k] = self.spines[s.0 as usize].arg;
-            s = self.spines[s.0 as usize].prefix;
-        }
-        n
+        n as usize
     }
 
     /// Writes the arguments of `sp` into `out`, the first argument first. `out` is made empty first.
     pub fn spine_args(&self, sp: VSpine, out: &mut Vec<VId>) {
         out.truncate(0);
-        let n = self.spine_len(sp) as usize;
-        let mut i = 0;
-        while i < n {
-            out.push(VId::NONE);
-            i += 1;
-        }
-        let mut s = sp;
-        let mut k = n;
-        while k > 0 {
-            k -= 1;
-            out[k] = self.spines[s.0 as usize].arg;
-            s = self.spines[s.0 as usize].prefix;
-        }
+        self.spine_push_args(sp, out);
     }
 
     /// The substitution of the level parameters of the constant `cnst` by `levels`.
@@ -578,6 +773,7 @@ mod tests {
             env,
             sub: VSub::ID,
             typed: false,
+            reads: true,
         }
     }
 

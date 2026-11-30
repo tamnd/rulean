@@ -8,10 +8,13 @@ use rulean_store::{Base, ExprId};
 
 use crate::source::Source;
 use crate::tc::Checker;
+use crate::veval::V_FUEL;
 use crate::vvalue::{VEnv, VNode, VSub};
 
-/// The size of the state of engine V above which the next declaration resets it.
+/// The live size of the arena of engine V above which the next declaration resets it. The memo arrays have a fixed largest size, so they do not count.
 pub const V_SESSION_BYTES: usize = 512 << 20;
+/// The live size of the arena of engine V above which an unfold makes engine V stop. The arena then holds the values of a unary recursion, and engine R checks the declaration.
+pub const V_CHECK_BYTES: usize = 2 * V_SESSION_BYTES;
 
 impl<S: Source<B>, B: Base> Checker<S, B> {
     /// Gets engine V ready for a check: the tables are made, and a large arena is reset.
@@ -20,12 +23,13 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         self.vs.v_grow();
         // A shorter environment can lack a constant that a fact names.
         let n = self.env.len();
-        if self.vs.a.full() || self.vs.bytes() > V_SESSION_BYTES || n < self.vs.env_len {
+        if self.vs.a.full() || self.vs.a.live_bytes() > V_SESSION_BYTES || n < self.vs.env_len {
             self.vs.reset();
         }
         self.vs.env_len = n;
         self.vs.bad = false;
         self.vs.depth = 0;
+        self.vs.fuel = V_FUEL;
         self.vs.stk.truncate(0);
     }
 

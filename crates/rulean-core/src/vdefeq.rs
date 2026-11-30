@@ -2,16 +2,17 @@
 //!
 //! `v_eq(a, b, d)` gives true if engine V finds that the values `a` and `b` are definitionally equal at depth `d`. A false result only means that engine V did not find the equality, because engine V only accepts. Engine R then checks the declaration again.
 //!
-//! The steps are: the same handle; the equality cache; `whnf_core` of both sides and the compare of the structure; proof irrelevance; lazy delta, with the side of the larger definitional height first; eta for a lambda and a neutral value. The cache key is the pair of handles. The locals are canonical, so a cache entry under a local is valid in each context.
+//! The steps are: the same handle; the equality cache; `whnf_core` of both sides and the compare of the structure; proof irrelevance; lazy delta, with the side of the larger definitional height first; eta for a lambda and a neutral value; structure eta; the unit-like rule; the `Nat` constructor rules and the `String` literal rule. The cache key is the pair of handles. The locals are canonical, so a cache entry under a local is valid in each context.
 
 use rulean_format::Hints;
-use rulean_store::{Base, Literal};
+use rulean_store::{Base, Expr, Literal};
 
-use crate::level;
+use crate::pin::PIN_NAT;
 use crate::source::Source;
 use crate::tc::Checker;
 use crate::veval::{V_MAX_DEPTH, eq_slot};
-use crate::vvalue::{VClo, VHead, VId, VNode, VSpine};
+use crate::vvalue::{Slot, VClo, VHead, VId, VNode, VSpine};
+use crate::{expr, level};
 
 /// The largest number of lazy delta steps of one `v_eq` call.
 const DELTA_STEPS: u32 = 10_000;
@@ -35,9 +36,9 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         }
         let (x, y) = if a.0 < b.0 { (a, b) } else { (b, a) };
         let slot = eq_slot(x, y, self.vs.eq_bits);
-        if self.vs.eq_r[slot] != 0 && self.vs.eq_a[slot] == x.0 && self.vs.eq_b[slot] == y.0 {
+        if self.vs.eqs[slot].r != 0 && self.vs.eqs[slot].a == x.0 && self.vs.eqs[slot].b == y.0 {
             self.vs.stats.eq_hits += 1;
-            return self.vs.eq_r[slot] == 1;
+            return self.vs.eqs[slot].r == 1;
         }
         if self.vs.depth >= V_MAX_DEPTH {
             self.v_stop();
@@ -49,9 +50,9 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         self.vs.depth -= 1;
         if !self.vs.bad {
             self.vs.eq_fills += 1;
-            self.vs.eq_a[slot] = x.0;
-            self.vs.eq_b[slot] = y.0;
-            self.vs.eq_r[slot] = if r { 1 } else { 2 };
+            self.vs.eqs[slot].a = x.0;
+            self.vs.eqs[slot].b = y.0;
+            self.vs.eqs[slot].r = if r { 1 } else { 2 };
         }
         r && !self.vs.bad
     }
@@ -62,13 +63,19 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         if self.vs.bad {
             return false;
         }
-        if x == y || self.v_eq_struct(x, y, d) {
+        // Two applications of the same regular definition go to lazy delta, which unfolds both sides before it compares the arguments (row O12 of spec 05.7.3).
+        let same_head = self.v_same_regular_head(x, y);
+        if x == y || (!same_head && self.v_eq_struct(x, y, d)) {
             return true;
         }
         // Proof irrelevance, before lazy delta as in engine R, so that two proofs of the same proposition do not unfold.
         let pi = self.v_proof_irrel(x, y, d);
         if pi != 0 || self.vs.bad {
             return pi == 1 && !self.vs.bad;
+        }
+        // A string literal and an application of `String.ofList` compare by the constructor form of the literal, before lazy delta unfolds `String.ofList` (`try_string_lit_expansion`).
+        if self.v_eq_str(x, y, d) || self.v_eq_str(y, x, d) {
+            return !self.vs.bad;
         }
         // Lazy delta: unfold the side with the larger height, or both sides if the heights are the same.
         let mut steps = 0;
@@ -84,22 +91,61 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
                 done = true;
             } else {
                 steps += 1;
-                if hx >= hy {
-                    let u = self.v_unfold(x);
-                    x = self.v_whnf_core(u);
+                // The side with the larger height unfolds first. If the heads are different, a `Nat` operation that waits unfolds after the other side (row O10 of spec 05.7.3).
+                let mut c = if hx > hy {
+                    -1
+                } else if hy > hx {
+                    1
+                } else {
+                    0
+                };
+                if !self.v_same_head(x, y) {
+                    let wx = self.v_nat_waits(x);
+                    let wy = self.v_nat_waits(y);
+                    if wx && !wy {
+                        c = 1;
+                    } else if wy && !wx {
+                        c = -1;
+                    }
                 }
-                if hy >= hx {
-                    let u = self.v_unfold(y);
-                    y = self.v_whnf_core(u);
+                // A side with no definition at the head does not unfold. If that side is a projection of a folded structure, the projection is reduced first, and the other side unfolds only if the projection does not reduce, as in engine F. On `perf/unfold-before-literal`, `HAdd.hAdd` unfolds to a projection of the instance `instHAdd`. Without this step, `List.sum` on the other side unfolds to its weak head normal form before the projection gives `Nat.add`.
+                let mut px = VId::NONE;
+                let mut py = VId::NONE;
+                if hx == 0 {
+                    c = 1;
+                    px = self.v_proj_whnf(x);
+                } else if hy == 0 {
+                    c = -1;
+                    py = self.v_proj_whnf(y);
                 }
-                if !self.vs.bad && (x == y || self.v_eq_struct(x, y, d)) {
+                // For the same regular head, both sides unfold first. If the unfoldings are not the same value, the arguments are compared, and lazy delta goes on with the unfoldings. On the Arena test `perf/short-circuit-and`, `false && a` and `false && b` both unfold to `false`, and the open terms `a` and `b` are not compared.
+                let x0 = x;
+                let y0 = y;
+                let same = c == 0 && self.v_same_regular_head(x, y);
+                if px != VId::NONE {
+                    x = self.v_whnf_core(px);
+                } else if py != VId::NONE {
+                    y = self.v_whnf_core(py);
+                } else {
+                    if c <= 0 {
+                        x = self.v_delta(x);
+                    }
+                    if c >= 0 {
+                        y = self.v_delta(y);
+                    }
+                }
+                if !self.vs.bad
+                    && (x == y
+                        || (same && self.v_eq_struct(x0, y0, d))
+                        || self.v_eq_struct(x, y, d))
+                {
                     found = true;
                     done = true;
                 }
             }
         }
         if found {
-            return true;
+            return !self.vs.bad;
         }
         if self.vs.bad {
             return false;
@@ -113,7 +159,33 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         if (x2 != x || y2 != y) && (x2 == y2 || self.v_eq_struct(x2, y2, d)) {
             return true;
         }
-        self.v_eq_eta(x2, y2, d) || self.v_eq_eta(y2, x2, d)
+        self.v_eq_eta(x2, y2, d)
+            || self.v_eq_eta(y2, x2, d)
+            || self.v_eq_nat_ctor(x2, y2, d)
+            || self.v_eq_nat_ctor(y2, x2, d)
+            || self.v_eq_eta_struct(x2, y2, d)
+            || self.v_eq_eta_struct(y2, x2, d)
+            || self.v_eq_unit_like(x2, y2, d)
+    }
+
+    /// True if `a` is a string literal, `b` is `String.ofList` applied to one argument, and the constructor form of `a` is equal to `b`.
+    fn v_eq_str(&mut self, a: VId, b: VId, d: u32) -> bool {
+        if !matches!(self.vs.a.node(a), VNode::Lit(Literal::Str(_))) {
+            return false;
+        }
+        let ok = match self.vs.a.node(b) {
+            VNode::Neu(VHead::Const(c, ls), sp) => {
+                c == self.b.string_of_list
+                    && ls == self.st.level_list_empty()
+                    && self.vs.a.spine_len(sp) == 1
+            }
+            _ => false,
+        };
+        if !ok {
+            return false;
+        }
+        let w = self.v_str_whnf(a);
+        w != a && !self.vs.bad && self.v_eq(w, b, d)
     }
 
     /// Proof irrelevance (spec perf/19.8 step 4). It gives 0 if `a` is not a proof. If `a` is a proof, it gives 1 if the types of `a` and `b` are equal, and 2 if not. A proof and a value with a different type are not equal, so 2 is a result and not a stop.
@@ -127,6 +199,67 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             1
         } else {
             2
+        }
+    }
+
+    /// True if `a` and `b` are applications of the same regular definition that is not a `Nat` operation. The `Nat` extension evaluates the arguments of a `Nat` operation, so such a pair compares its arguments first.
+    fn v_same_regular_head(&mut self, a: VId, b: VId) -> bool {
+        let c = match (self.vs.a.node(a), self.vs.a.node(b)) {
+            (VNode::Neu(VHead::Const(c1, _), _), VNode::Neu(VHead::Const(c2, _), _))
+                if c1 == c2 =>
+            {
+                c1
+            }
+            _ => return false,
+        };
+        let h = self.v_height(a);
+        h >= 2 && h != u32::MAX && self.nat_op_name_index(c) == self.b.nat_op_names.len()
+    }
+
+    /// One delta step of lazy delta: the `Nat` extension if it applies, else the unfold of the head. Then `whnf_core`. The `Nat` extension comes only in the step of the side that lazy delta unfolds, as in engine F (`conv_delta`).
+    fn v_delta(&mut self, v: VId) -> VId {
+        let n = self.v_nat_step(v);
+        let u = if n != VId::NONE { n } else { self.v_unfold(v) };
+        self.v_whnf_core(u)
+    }
+
+    /// True if `a` and `b` are neutral values with the same constant head.
+    fn v_same_head(&mut self, a: VId, b: VId) -> bool {
+        match (self.vs.a.node(a), self.vs.a.node(b)) {
+            (VNode::Neu(VHead::Const(c1, _), _), VNode::Neu(VHead::Const(c2, _), _)) => c1 == c2,
+            _ => false,
+        }
+    }
+
+    /// True if `v` is an application of a binary `Nat` operation that waits (row O10 of spec 05.7.3): an argument is not a literal without delta, so the `Nat` extension must unfold it. The check evaluates no argument.
+    fn v_nat_waits(&mut self, v: VId) -> bool {
+        let (c, sp) = match self.vs.a.node(v) {
+            VNode::Neu(VHead::Const(c, _), sp) => (c, sp),
+            _ => return false,
+        };
+        if !self.pin_on(PIN_NAT)
+            || self.vs.a.spine_len(sp) != 2
+            || self.nat_op_name_index(c) >= self.b.nat_op_names.len()
+        {
+            return false;
+        }
+        let a1 = self.vs.a.spine_arg(sp, 0);
+        let a2 = self.vs.a.spine_arg(sp, 1);
+        self.v_arg_waits(a1) || self.v_arg_waits(a2)
+    }
+
+    /// True if the argument `a` of a `Nat` operation needs delta to be a literal: an application of a constant, or a projection. A suspended argument that is not evaluated yet is read by its term.
+    fn v_arg_waits(&mut self, a: VId) -> bool {
+        let m = self.vs.a.memo(a, Slot::Force);
+        let w = if m != VId::NONE { m } else { a };
+        match self.vs.a.node(w) {
+            VNode::Neu(VHead::Proj(..), _) => true,
+            VNode::Neu(VHead::Const(..), _) => self.v_height(w) > 0,
+            VNode::Susp(e, _, _) => matches!(
+                self.st.node(expr::app_fn(&self.st, e)),
+                Expr::Const(..) | Expr::Proj(..)
+            ),
+            _ => false,
         }
     }
 
@@ -168,6 +301,90 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         self.v_eq(ba, bb, d + 1)
     }
 
+    /// A `Nat` literal `a` and a constructor application `b` of `Nat`: the literal as a constructor application is equal to `b`, as `is_def_eq_offset` of engine R.
+    fn v_eq_nat_ctor(&mut self, a: VId, b: VId, d: u32) -> bool {
+        if !self.pin_on(PIN_NAT) {
+            return false;
+        }
+        let x = match self.vs.a.node(a) {
+            VNode::Lit(Literal::Nat(_)) | VNode::Big(_) => self.v_nat_of(a),
+            _ => None,
+        };
+        let x = match x {
+            Some(x) => x,
+            None => return false,
+        };
+        let ctor = match self.vs.a.node(b) {
+            VNode::Neu(VHead::Const(c, _), _) => c == self.b.nat_zero || c == self.b.nat_succ,
+            _ => false,
+        };
+        if !ctor {
+            return false;
+        }
+        let c = self.v_nat_ctor(x);
+        !self.vs.bad && self.v_eq(c, b, d)
+    }
+
+    /// Structure eta (`try_eta_struct_core`): `b` is a full application of the constructor of a structure, `a` has the same type, and each projection of `a` is equal to the field of `b`.
+    fn v_eq_eta_struct(&mut self, a: VId, b: VId, d: u32) -> bool {
+        let (c, sp) = match self.vs.a.node(b) {
+            VNode::Neu(VHead::Const(c, _), sp) => (c, sp),
+            _ => return false,
+        };
+        let (induct, np, nf) = match self.ctor_shape(c) {
+            Some(x) => x,
+            None => return false,
+        };
+        if self.vs.a.spine_len(sp) != np + nf || !self.v_struct_like(induct) {
+            return false;
+        }
+        let ta = self.v_type(a, d);
+        let tb = self.v_type(b, d);
+        if self.vs.bad || !self.v_eq(ta, tb, d) {
+            return false;
+        }
+        let mut ok = true;
+        let mut i = 0;
+        while ok && i < nf {
+            let p = self.v_proj(induct, i, a);
+            let f = self.vs.a.spine_arg(sp, np + i);
+            ok = !self.vs.bad && self.v_eq(p, f, d);
+            i += 1;
+        }
+        ok && !self.vs.bad
+    }
+
+    /// Two values of a structure with one constructor and no fields (`is_def_eq_unit_like`): their types are equal.
+    fn v_eq_unit_like(&mut self, a: VId, b: VId, d: u32) -> bool {
+        let ta = self.v_type(a, d);
+        if self.vs.bad {
+            return false;
+        }
+        let w = self.v_whnf(ta);
+        if self.vs.bad {
+            return false;
+        }
+        let n = match self.vs.a.node(w) {
+            VNode::Neu(VHead::Const(n, _), _) => n,
+            _ => return false,
+        };
+        if !self.v_struct_like(n) {
+            return false;
+        }
+        let nf = match self.v_first_ctor(n) {
+            Some(c) => match self.ctor_shape(c) {
+                Some((_, _, f)) => f,
+                None => return false,
+            },
+            None => return false,
+        };
+        if nf != 0 {
+            return false;
+        }
+        let tb = self.v_type(b, d);
+        !self.vs.bad && self.v_eq(w, tb, d)
+    }
+
     /// The compare of the structure of two values in weak head normal form without delta.
     fn v_eq_struct(&mut self, a: VId, b: VId, d: u32) -> bool {
         match (self.vs.a.node(a), self.vs.a.node(b)) {
@@ -181,9 +398,10 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
                     && self.v_eq_head(h1, h2, d)
                     && self.v_eq_spine(s1, s2, d)
             }
-            (VNode::Lit(Literal::Nat(n1)), VNode::Lit(Literal::Nat(n2))) => {
-                self.st.nat(n1) == self.st.nat(n2)
-            }
+            (
+                VNode::Lit(Literal::Nat(_)) | VNode::Big(_),
+                VNode::Lit(Literal::Nat(_)) | VNode::Big(_),
+            ) => self.v_nat_lit_eq(a, b) == Some(true),
             (VNode::Lit(Literal::Str(s1)), VNode::Lit(Literal::Str(s2))) => {
                 self.st.str_bytes(s1) == self.st.str_bytes(s2)
             }
@@ -220,15 +438,16 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
 
     /// The arguments of two spines of the same length, from the last argument to the first.
     fn v_eq_spine(&mut self, s1: VSpine, s2: VSpine, d: u32) -> bool {
-        let mut x = s1;
-        let mut y = s2;
+        if s1 == s2 {
+            return true;
+        }
+        let mut i = self.vs.a.spine_len(s1);
         let mut ok = true;
-        while ok && x != VSpine::NIL && x != y {
-            let a = self.vs.a.spine_last(x);
-            let b = self.vs.a.spine_last(y);
+        while ok && i > 0 {
+            i -= 1;
+            let a = self.vs.a.spine_arg(s1, i);
+            let b = self.vs.a.spine_arg(s2, i);
             ok = self.v_eq(a, b, d);
-            x = self.vs.a.spine_prefix(x);
-            y = self.vs.a.spine_prefix(y);
         }
         ok
     }

@@ -25,7 +25,7 @@ const EVAL_BITS_MAX: u32 = 20;
 const EQ_BITS_START: u32 = 10;
 const EQ_BITS_MAX: u32 = 18;
 /// The log2 of the number of entries of the mask table.
-const MASK_BITS: u32 = 16;
+const MASK_BITS: u32 = 20;
 /// The log2 of the number of entries of the prune memo.
 const PRUNE_BITS: u32 = 14;
 /// The log2 of the number of entries of the level memo.
@@ -34,6 +34,8 @@ const LEVEL_BITS: u32 = 14;
 const MASK_DEPTH: u32 = 512;
 /// The largest recursion depth of engine V. A deeper term makes engine V stop, and engine R checks the declaration.
 pub const V_MAX_DEPTH: u32 = 2048;
+/// The largest number of unfolds of engine V in one check. A check that needs more makes engine V stop, and engine R checks the declaration. A unary recursion on a large literal, such as `Nat.sub x 4294967296` with a local `x`, then costs a bounded time.
+pub const V_FUEL: u32 = 1 << 17;
 /// The mask with all 64 bits.
 const FULL: u64 = u64::MAX;
 
@@ -61,6 +63,9 @@ pub struct VStats {
     pub declined: u64,
     /// The accepts of engine V that engine R rejected with `--confirm all`.
     pub disagree: u64,
+    /// The unfolds of a definition, and the checks that stopped because they used all the fuel or because the arena became too large.
+    pub unfolds: u64,
+    pub fuel_stops: u64,
 }
 
 impl VStats {
@@ -78,44 +83,82 @@ impl VStats {
         self.accepted += b.accepted;
         self.declined += b.declined;
         self.disagree += b.disagree;
+        self.unfolds += b.unfolds;
+        self.fuel_stops += b.fuel_stops;
     }
+}
+
+/// An entry of the eval memo: the term, the environment, the substitution and the value.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct EvalEntry {
+    pub(crate) t: Raw,
+    pub(crate) e: u32,
+    pub(crate) s: u32,
+    pub(crate) v: u32,
+}
+
+/// An entry of the infer memo: the key of the eval memo, the type and the check key.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct InferEntry {
+    pub(crate) t: Raw,
+    pub(crate) e: u32,
+    pub(crate) s: u32,
+    pub(crate) v: u32,
+    pub(crate) c: u32,
+}
+
+/// An entry of the equality cache: the two handles and the result.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct EqEntry {
+    pub(crate) a: u32,
+    pub(crate) b: u32,
+    pub(crate) r: u8,
+}
+
+/// An entry of the prune memo.
+#[derive(Clone, Copy, Debug)]
+struct PruneEntry {
+    e: u32,
+    n: u32,
+    m: u64,
+    r: u32,
+}
+
+/// An entry of the mask table.
+#[derive(Clone, Copy, Debug)]
+struct MaskEntry {
+    k: Raw,
+    v: u64,
 }
 
 /// The state of engine V of one checker: the arena, the memos and the scratch stack.
 #[derive(Clone, Debug, Default)]
 pub struct VState {
     pub a: VArena,
-    /// The eval memo. An entry is free if its value is `u32::MAX`.
-    memo_t: Vec<Raw>,
-    memo_e: Vec<u32>,
-    memo_s: Vec<u32>,
-    memo_v: Vec<u32>,
+    /// The eval memo. An entry is free if its value is `u32::MAX`. Each memo is an array of entries, so a probe reads one cache line.
+    memo: Vec<EvalEntry>,
+    /// The last eval result of each (term, substitution), with its environment. A miss of the eval memo uses it if the two environments agree on each entry that the term reads.
+    projs: Vec<EvalEntry>,
     /// The masks of the terms, at the key of the term. An entry is free if its key is `Raw::MAX`.
-    mask_k: Vec<Raw>,
-    mask_v: Vec<u64>,
+    masks: Vec<MaskEntry>,
     /// The prune memo: the result of `v_prune_at` at the key (environment, number of entries, mask). An entry is free if its result is `u32::MAX`.
-    pr_e: Vec<u32>,
-    pr_n: Vec<u32>,
-    pr_m: Vec<u64>,
-    pr_r: Vec<u32>,
+    prunes: Vec<PruneEntry>,
     /// The level memo, at the key (tag, level or list, substitution). A tag of 1 is a level and a tag of 2 is a level list. An entry is free if its key is 0.
     lvl_k: Vec<u64>,
     lvl_v: Vec<u32>,
-    /// The infer memo, at the same key as the eval memo. `it_c` is 0 for a result of the infer mode, and the check key (`v_check_key`) for a result of the check mode. An entry is free if its value is `u32::MAX`.
-    pub(crate) it_t: Vec<Raw>,
-    pub(crate) it_e: Vec<u32>,
-    pub(crate) it_s: Vec<u32>,
-    pub(crate) it_v: Vec<u32>,
-    pub(crate) it_c: Vec<u32>,
-    /// The equality cache, at the key (smaller handle, larger handle). `eq_r` is 1 for equal, 2 for not proved equal, and 0 for a free entry.
-    pub(crate) eq_a: Vec<u32>,
-    pub(crate) eq_b: Vec<u32>,
-    pub(crate) eq_r: Vec<u8>,
+    /// The infer memo, at the same key as the eval memo. `c` is 0 for a result of the infer mode, and the check key (`v_check_key`) for a result of the check mode. An entry is free if its value is `u32::MAX`.
+    pub(crate) infers: Vec<InferEntry>,
+    /// The last infer result of each (term, substitution), with its environment, as `projs` for the eval memo.
+    pub(crate) iprojs: Vec<InferEntry>,
+    /// The equality cache, at the key (smaller handle, larger handle). `r` is 1 for equal, 2 for not proved equal, and 0 for a free entry.
+    pub(crate) eqs: Vec<EqEntry>,
     /// A stack of values. A function that pushes values removes them before it returns.
     pub(crate) stk: Vec<VId>,
     /// True after engine V stopped. Each function then returns at once.
     pub bad: bool,
     pub(crate) depth: u32,
+    /// The unfolds that the check can still do (`V_FUEL`).
+    pub(crate) fuel: u32,
     /// The log2 of the sizes of the eval and infer memos and of the equality cache.
     pub(crate) eval_bits: u32,
     pub(crate) eq_bits: u32,
@@ -137,7 +180,7 @@ impl VState {
 
     /// True if the tables are made.
     fn ready(&self) -> bool {
-        !self.memo_v.is_empty()
+        !self.memo.is_empty()
     }
 
     /// Makes the tables if they are not made yet.
@@ -149,25 +192,22 @@ impl VState {
         self.alloc_eq(EQ_BITS_START);
         let mut i;
         let m = 1usize << MASK_BITS;
-        self.mask_k = Vec::with_capacity(m);
-        self.mask_v = Vec::with_capacity(m);
+        self.masks = Vec::with_capacity(m);
         i = 0;
         while i < m {
-            self.mask_k.push(Raw::MAX);
-            self.mask_v.push(0);
+            self.masks.push(MaskEntry { k: Raw::MAX, v: 0 });
             i += 1;
         }
         let p = 1usize << PRUNE_BITS;
-        self.pr_e = Vec::with_capacity(p);
-        self.pr_n = Vec::with_capacity(p);
-        self.pr_m = Vec::with_capacity(p);
-        self.pr_r = Vec::with_capacity(p);
+        self.prunes = Vec::with_capacity(p);
         i = 0;
         while i < p {
-            self.pr_e.push(0);
-            self.pr_n.push(0);
-            self.pr_m.push(0);
-            self.pr_r.push(u32::MAX);
+            self.prunes.push(PruneEntry {
+                e: 0,
+                n: 0,
+                m: 0,
+                r: u32::MAX,
+            });
             i += 1;
         }
         let l = 1usize << LEVEL_BITS;
@@ -186,26 +226,38 @@ impl VState {
         let n = 1usize << bits;
         self.eval_bits = bits;
         self.eval_fills = 0;
-        self.memo_t = Vec::with_capacity(n);
-        self.memo_e = Vec::with_capacity(n);
-        self.memo_s = Vec::with_capacity(n);
-        self.memo_v = Vec::with_capacity(n);
-        self.it_t = Vec::with_capacity(n);
-        self.it_e = Vec::with_capacity(n);
-        self.it_s = Vec::with_capacity(n);
-        self.it_v = Vec::with_capacity(n);
-        self.it_c = Vec::with_capacity(n);
+        self.memo = Vec::with_capacity(n);
+        self.projs = Vec::with_capacity(n);
+        self.infers = Vec::with_capacity(n);
+        self.iprojs = Vec::with_capacity(n);
         let mut i = 0;
         while i < n {
-            self.memo_t.push(0);
-            self.memo_e.push(0);
-            self.memo_s.push(0);
-            self.memo_v.push(u32::MAX);
-            self.it_t.push(0);
-            self.it_e.push(0);
-            self.it_s.push(0);
-            self.it_v.push(u32::MAX);
-            self.it_c.push(0);
+            self.memo.push(EvalEntry {
+                t: 0,
+                e: 0,
+                s: 0,
+                v: u32::MAX,
+            });
+            self.projs.push(EvalEntry {
+                t: 0,
+                e: 0,
+                s: 0,
+                v: u32::MAX,
+            });
+            self.infers.push(InferEntry {
+                t: 0,
+                e: 0,
+                s: 0,
+                v: u32::MAX,
+                c: 0,
+            });
+            self.iprojs.push(InferEntry {
+                t: 0,
+                e: 0,
+                s: 0,
+                v: u32::MAX,
+                c: 0,
+            });
             i += 1;
         }
     }
@@ -215,14 +267,10 @@ impl VState {
         let q = 1usize << bits;
         self.eq_bits = bits;
         self.eq_fills = 0;
-        self.eq_a = Vec::with_capacity(q);
-        self.eq_b = Vec::with_capacity(q);
-        self.eq_r = Vec::with_capacity(q);
+        self.eqs = Vec::with_capacity(q);
         let mut i = 0;
         while i < q {
-            self.eq_a.push(0);
-            self.eq_b.push(0);
-            self.eq_r.push(0);
+            self.eqs.push(EqEntry { a: 0, b: 0, r: 0 });
             i += 1;
         }
     }
@@ -239,23 +287,30 @@ impl VState {
         }
     }
 
-    /// Removes all values and the memo entries that refer to values. The masks and the levels do not refer to values, so they stay.
+    /// Removes all values and the memo entries that refer to values. The masks do not refer to values, so they stay. The key of a level entry has a substitution of the arena, and a reset gives the same handle to a different substitution, so the level entries go too.
     pub fn reset(&mut self) {
         self.a.reset();
         let mut i = 0;
-        while i < self.memo_v.len() {
-            self.memo_v[i] = u32::MAX;
-            self.it_v[i] = u32::MAX;
+        while i < self.lvl_k.len() {
+            self.lvl_k[i] = 0;
             i += 1;
         }
         i = 0;
-        while i < self.eq_r.len() {
-            self.eq_r[i] = 0;
+        while i < self.memo.len() {
+            self.memo[i].v = u32::MAX;
+            self.projs[i].v = u32::MAX;
+            self.infers[i].v = u32::MAX;
+            self.iprojs[i].v = u32::MAX;
             i += 1;
         }
         i = 0;
-        while i < self.pr_r.len() {
-            self.pr_r[i] = u32::MAX;
+        while i < self.eqs.len() {
+            self.eqs[i].r = 0;
+            i += 1;
+        }
+        i = 0;
+        while i < self.prunes.len() {
+            self.prunes[i].r = u32::MAX;
             i += 1;
         }
         self.stk.truncate(0);
@@ -269,11 +324,11 @@ impl VState {
     /// The bytes of the arena and the tables.
     pub fn bytes(&self) -> usize {
         self.a.bytes()
-            + self.memo_v.capacity() * (core::mem::size_of::<Raw>() + 12)
-            + self.it_v.capacity() * (core::mem::size_of::<Raw>() + 16)
-            + self.eq_r.capacity() * 9
-            + self.mask_k.capacity() * (core::mem::size_of::<Raw>() + 8)
-            + self.pr_r.capacity() * 20
+            + self.memo.capacity() * core::mem::size_of::<EvalEntry>() * 2
+            + self.infers.capacity() * core::mem::size_of::<InferEntry>() * 2
+            + self.eqs.capacity() * core::mem::size_of::<EqEntry>()
+            + self.masks.capacity() * core::mem::size_of::<MaskEntry>()
+            + self.prunes.capacity() * core::mem::size_of::<PruneEntry>()
             + self.lvl_k.capacity() * 12
     }
 }
@@ -285,6 +340,11 @@ pub(crate) fn eval_slot(e: ExprId, env: VEnv, sub: VSub, bits: u32) -> usize {
 
 pub(crate) fn eq_slot(a: VId, b: VId, bits: u32) -> usize {
     (hash::finish(hash::mix(hash::mix(0x64, a.0), b.0)) >> (32 - bits)) as usize
+}
+
+pub(crate) fn proj_slot(e: ExprId, sub: VSub, bits: u32) -> usize {
+    let h = hash::mix_raw(hash::mix(0x66, sub.0), e.0);
+    (hash::finish(h) >> (32 - bits)) as usize
 }
 
 fn mask_slot(e: ExprId) -> usize {
@@ -370,16 +430,34 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         if self.vs.depth >= V_MAX_DEPTH {
             return self.v_stop();
         }
-        // The key holds only the entries that the term reads, so a closed term has one memo entry.
-        let env = self.v_env_of(e, env);
+        // A closed term has one memo entry. An open term has the full environment in its key, and a miss looks at the last result of the term with the same substitution.
+        let range = self.st.loose_range(e);
+        let env = if range == 0 { VEnv::NIL } else { env };
         let slot = eval_slot(e, env, sub, self.vs.eval_bits);
-        if self.vs.memo_v[slot] != u32::MAX
-            && self.vs.memo_t[slot] == e.0
-            && self.vs.memo_e[slot] == env.0
-            && self.vs.memo_s[slot] == sub.0
+        if self.vs.memo[slot].v != u32::MAX
+            && self.vs.memo[slot].t == e.0
+            && self.vs.memo[slot].e == env.0
+            && self.vs.memo[slot].s == sub.0
         {
             self.vs.stats.eval_hits += 1;
-            return VId(self.vs.memo_v[slot]);
+            return VId(self.vs.memo[slot].v);
+        }
+        let ps = proj_slot(e, sub, self.vs.eval_bits);
+        if range != 0
+            && self.vs.projs[ps].v != u32::MAX
+            && self.vs.projs[ps].t == e.0
+            && self.vs.projs[ps].s == sub.0
+            && self.v_agree(VEnv(self.vs.projs[ps].e), env, e, range)
+        {
+            self.vs.stats.eval_hits += 1;
+            let v = self.vs.projs[ps].v;
+            self.vs.memo[slot] = EvalEntry {
+                t: e.0,
+                e: env.0,
+                s: sub.0,
+                v,
+            };
+            return VId(v);
         }
         self.vs.stats.evals += 1;
         self.vs.depth += 1;
@@ -387,10 +465,16 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         self.vs.depth -= 1;
         if !self.vs.bad {
             self.vs.eval_fills += 1;
-            self.vs.memo_t[slot] = e.0;
-            self.vs.memo_e[slot] = env.0;
-            self.vs.memo_s[slot] = sub.0;
-            self.vs.memo_v[slot] = r.0;
+            let x = EvalEntry {
+                t: e.0,
+                e: env.0,
+                s: sub.0,
+                v: r.0,
+            };
+            self.vs.memo[slot] = x;
+            if range != 0 {
+                self.vs.projs[ps] = x;
+            }
         }
         r
     }
@@ -417,16 +501,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
                     .a
                     .mk(VNode::Neu(VHead::Const(n, ls), crate::vvalue::VSpine::NIL))
             }
-            Expr::App(f, a) => {
-                let vf = self.v_eval(f, env, sub);
-                let va = if self.v_reads_arg(vf) {
-                    self.v_eval_arg(a, env, sub)
-                } else {
-                    self.vs.stats.skipped_args += 1;
-                    self.vs.a.hole()
-                };
-                self.v_apply(vf, va)
-            }
+            Expr::App(..) => self.v_eval_app(e, env, sub),
             Expr::Lam(b) => {
                 let d = self.v_eval_arg(b.dom, env, sub);
                 let clo = self.v_closure(b.body, env, sub);
@@ -461,28 +536,89 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             return false;
         }
         match self.vs.a.node(f) {
-            VNode::Lam(_, clo) => self.v_mask(clo.body) & 1 != 0,
+            VNode::Lam(_, clo) => clo.reads,
             _ => true,
         }
     }
 
-    /// The value of an argument, a `let` value or a domain. A term that is not an atom becomes a `Susp` node.
+    /// The value of an argument, a `let` value or a domain. A term that is not an atom becomes a `Susp` node with the pruned environment of the term (spec perf/19.5). Two suspensions of the same term in contexts that agree on the entries that the term reads are then the same value, and the equality finds them without a force.
+    /// The value of the application `e`: the head, then the arguments in order. Only the whole application has a memo entry. When the head is a neutral value, the arguments that are left go into its spine in one step.
+    fn v_eval_app(&mut self, e: ExprId, env: VEnv, sub: VSub) -> VId {
+        let mut args = self.take_vec();
+        let f = crate::expr::app_args(&self.st, e, &mut args);
+        let mut r = self.v_eval(f, env, sub);
+        let n = args.len();
+        let mut i = 0;
+        while i < n && !self.vs.bad {
+            r = self.v_force(r);
+            if self.vs.bad {
+                i = n;
+            } else if let VNode::Neu(h, sp) = self.vs.a.node(r) {
+                let b = self.vs.stk.len();
+                while i < n && !self.vs.bad {
+                    let va = self.v_eval(args[i], env, sub);
+                    self.vs.stk.push(va);
+                    i += 1;
+                }
+                if !self.vs.bad {
+                    let sp2 = self.vs.a.spine_append(sp, &self.vs.stk[b..]);
+                    r = self.vs.a.mk(VNode::Neu(h, sp2));
+                }
+                self.vs.stk.truncate(b);
+            } else {
+                let va = if self.v_reads_arg(r) {
+                    self.v_eval(args[i], env, sub)
+                } else {
+                    self.vs.stats.skipped_args += 1;
+                    self.vs.a.hole()
+                };
+                r = self.v_apply(r, va);
+                i += 1;
+            }
+        }
+        self.give_vec(args);
+        if self.vs.bad { VId::NONE } else { r }
+    }
+
+    /// `f` applied to the values `stk[b..b + n]`, the first value first. When the head is a neutral value, the values that are left go into its spine in one step.
+    pub(crate) fn v_apply_stk(&mut self, f: VId, b: usize, n: usize) -> VId {
+        let mut r = f;
+        let mut i = 0;
+        while i < n && !self.vs.bad {
+            r = self.v_force(r);
+            if self.vs.bad {
+                i = n;
+            } else if let VNode::Neu(h, sp) = self.vs.a.node(r) {
+                let sp2 = self.vs.a.spine_append(sp, &self.vs.stk[b + i..b + n]);
+                r = self.vs.a.mk(VNode::Neu(h, sp2));
+                i = n;
+            } else {
+                let a = self.vs.stk[b + i];
+                r = self.v_apply(r, a);
+                i += 1;
+            }
+        }
+        if self.vs.bad { VId::NONE } else { r }
+    }
+
     pub(crate) fn v_eval_arg(&mut self, e: ExprId, env: VEnv, sub: VSub) -> VId {
         if is_atom(e.kind()) {
             return self.v_eval(e, env, sub);
         }
-        let env = if self.st.is_closed(e) { VEnv::NIL } else { env };
+        let env = self.v_env_of(e, env);
         self.vs.a.mk(VNode::Susp(e, env, sub))
     }
 
     /// The closure of the binder body `body` in `env`, with the environment pruned (spec perf/19.5).
     pub(crate) fn v_closure(&mut self, body: ExprId, env: VEnv, sub: VSub) -> VClo {
+        let reads = self.v_mask(body) & 1 != 0;
         let env = self.v_prune(body, env);
         VClo {
             body,
             env,
             sub,
             typed: false,
+            reads,
         }
     }
 
@@ -492,6 +628,27 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
     }
 
     /// The environment of the term `e`: the entries of `env` that `e` reads, with a hole for each other entry, up to the last entry that `e` reads (spec perf/19.5). The memo key of `v_eval` and `v_infer` holds this environment, so a term that is reached under two contexts that differ only in entries that the term does not read has one memo entry.
+    /// True if the environments `o` and `env` agree on each entry that `e` reads. `range` is the loose range of `e`.
+    pub(crate) fn v_agree(&mut self, o: VEnv, env: VEnv, e: ExprId, range: u32) -> bool {
+        if o == env {
+            return true;
+        }
+        if range > 64 || self.vs.a.env_len(o) < range || self.vs.a.env_len(env) < range {
+            return false;
+        }
+        let mut m = self.v_mask(e);
+        let mut i = 0;
+        let mut same = true;
+        while same && m != 0 {
+            if m & 1 != 0 {
+                same = self.vs.a.env_get(o, i) == self.vs.a.env_get(env, i);
+            }
+            m >>= 1;
+            i += 1;
+        }
+        same
+    }
+
     pub(crate) fn v_env_of(&mut self, e: ExprId, env: VEnv) -> VEnv {
         self.v_prune_at(e, env, 0)
     }
@@ -516,39 +673,32 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             return env;
         }
         let slot = prune_slot(env, n, need);
-        if self.vs.pr_r[slot] != u32::MAX
-            && self.vs.pr_e[slot] == env.0
-            && self.vs.pr_n[slot] == n
-            && self.vs.pr_m[slot] == need
+        if self.vs.prunes[slot].r != u32::MAX
+            && self.vs.prunes[slot].e == env.0
+            && self.vs.prunes[slot].n == n
+            && self.vs.prunes[slot].m == need
         {
-            return VEnv(self.vs.pr_r[slot]);
+            return VEnv(self.vs.prunes[slot].r);
         }
-        // Read the first `n` entries, then build the new list from the last entry to the first.
+        // The first `n` entries, with a hole for each entry that `e` does not read, make one new environment.
         let b = self.vs.stk.len();
-        let mut p = env;
+        let hole = self.vs.a.hole();
         let mut i = 0;
         while i < n {
-            let x = self.vs.a.env_head(p);
+            let x = if need & (1u64 << i) != 0 {
+                self.vs.a.env_get(env, i)
+            } else {
+                hole
+            };
             self.vs.stk.push(x);
-            p = self.vs.a.env_tail(p);
             i += 1;
         }
-        let mut r = VEnv::NIL;
-        let mut k = n;
-        while k > 0 {
-            k -= 1;
-            let x = if need & (1u64 << k) != 0 {
-                self.vs.stk[b + k as usize]
-            } else {
-                self.vs.a.hole()
-            };
-            r = self.vs.a.push_env(r, x);
-        }
+        let r = self.vs.a.env_of(&self.vs.stk[b..]);
         self.vs.stk.truncate(b);
-        self.vs.pr_e[slot] = env.0;
-        self.vs.pr_n[slot] = n;
-        self.vs.pr_m[slot] = need;
-        self.vs.pr_r[slot] = r.0;
+        self.vs.prunes[slot].e = env.0;
+        self.vs.prunes[slot].n = n;
+        self.vs.prunes[slot].m = need;
+        self.vs.prunes[slot].r = r.0;
         r
     }
 
@@ -570,8 +720,8 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             return FULL;
         }
         let slot = mask_slot(e);
-        if self.vs.mask_k[slot] == e.0 {
-            return self.vs.mask_v[slot];
+        if self.vs.masks[slot].k == e.0 {
+            return self.vs.masks[slot].v;
         }
         if depth >= MASK_DEPTH {
             return low_bits(range);
@@ -590,8 +740,8 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             Expr::Proj(p) => self.v_mask_at(p.expr, k),
             _ => low_bits(range),
         };
-        self.vs.mask_k[slot] = e.0;
-        self.vs.mask_v[slot] = m;
+        self.vs.masks[slot].k = e.0;
+        self.vs.masks[slot].v = m;
         m
     }
 
@@ -672,14 +822,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         if nf == u32::MAX || i >= nf || self.vs.a.spine_len(sp) != np + nf {
             return VId::NONE;
         }
-        // The spine has the last argument first.
-        let mut s = sp;
-        let mut k = np + nf - 1;
-        while k > np + i {
-            s = self.vs.a.spine_prefix(s);
-            k -= 1;
-        }
-        self.vs.a.spine_last(s)
+        self.vs.a.spine_arg(sp, np + i)
     }
 
     /// The level `l` under the substitution `sub`.

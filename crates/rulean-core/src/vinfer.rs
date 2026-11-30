@@ -16,7 +16,7 @@ use crate::env::ConstKind;
 use crate::level;
 use crate::source::Source;
 use crate::tc::Checker;
-use crate::veval::eval_slot;
+use crate::veval::{InferEntry, eval_slot, proj_slot};
 use crate::vvalue::{Slot, VClo, VEnv, VHead, VId, VNode, VSpine, VSub};
 
 impl<S: Source<B>, B: Base> Checker<S, B> {
@@ -58,11 +58,11 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
 
     /// The argument for the closure `clo`: the value of `a`, or a hole if the body of `clo` does not read its variable.
     fn v_arg_for(&mut self, clo: VClo, a: ExprId, env: VEnv, sub: VSub) -> VId {
-        if self.v_mask(clo.body) & 1 == 0 {
+        if !clo.reads {
             self.vs.stats.skipped_args += 1;
             return self.vs.a.hole();
         }
-        let r = self.v_eval_arg(a, env, sub);
+        let r = self.v_eval(a, env, sub);
         if self.vs.bad { VId::NONE } else { r }
     }
 
@@ -123,17 +123,33 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         if self.vs.depth >= crate::veval::V_MAX_DEPTH {
             return self.v_stop();
         }
-        let env = self.v_env_of(e, env);
+        let range = self.st.loose_range(e);
+        let env = if range == 0 { VEnv::NIL } else { env };
         let ck = if check { self.v_check_key(e) } else { 0 };
         let slot = eval_slot(e, env, sub, self.vs.eval_bits);
-        if self.vs.it_v[slot] != u32::MAX
-            && self.vs.it_t[slot] == e.0
-            && self.vs.it_e[slot] == env.0
-            && self.vs.it_s[slot] == sub.0
-            && (!check || self.vs.it_c[slot] == ck)
+        let x = self.vs.infers[slot];
+        if x.v != u32::MAX && x.t == e.0 && x.e == env.0 && x.s == sub.0 && (!check || x.c == ck) {
+            self.vs.stats.infer_hits += 1;
+            return VId(x.v);
+        }
+        let ps = proj_slot(e, sub, self.vs.eval_bits);
+        let p = self.vs.iprojs[ps];
+        if range != 0
+            && p.v != u32::MAX
+            && p.t == e.0
+            && p.s == sub.0
+            && (!check || p.c == ck)
+            && self.v_agree(VEnv(p.e), env, e, range)
         {
             self.vs.stats.infer_hits += 1;
-            return VId(self.vs.it_v[slot]);
+            self.vs.infers[slot] = InferEntry {
+                t: e.0,
+                e: env.0,
+                s: sub.0,
+                v: p.v,
+                c: p.c,
+            };
+            return VId(p.v);
         }
         self.vs.stats.infers += 1;
         self.vs.depth += 1;
@@ -141,17 +157,23 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         self.vs.depth -= 1;
         if !self.vs.bad {
             // A result of the infer mode does not take the place of a result of the check mode for the same key.
-            let same = self.vs.it_v[slot] != u32::MAX
-                && self.vs.it_t[slot] == e.0
-                && self.vs.it_e[slot] == env.0
-                && self.vs.it_s[slot] == sub.0;
+            let y = self.vs.infers[slot];
+            let same = y.v != u32::MAX && y.t == e.0 && y.e == env.0 && y.s == sub.0;
             if check || !same {
                 self.vs.eval_fills += 1;
-                self.vs.it_t[slot] = e.0;
-                self.vs.it_e[slot] = env.0;
-                self.vs.it_s[slot] = sub.0;
-                self.vs.it_v[slot] = r.0;
-                self.vs.it_c[slot] = ck;
+                let n = InferEntry {
+                    t: e.0,
+                    e: env.0,
+                    s: sub.0,
+                    v: r.0,
+                    c: ck,
+                };
+                self.vs.infers[slot] = n;
+                let q = self.vs.iprojs[ps];
+                let qsame = q.v != u32::MAX && q.t == e.0 && q.s == sub.0;
+                if range != 0 && (check || !qsame || q.c == 0) {
+                    self.vs.iprojs[ps] = n;
+                }
             }
         }
         r
@@ -411,7 +433,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         while j < i && !self.vs.bad {
             match self.v_pi(r) {
                 Some((dom, clo)) => {
-                    let a = if self.v_mask(clo.body) & 1 != 0 {
+                    let a = if clo.reads {
                         if is_prop && !self.v_is_prop(dom, d) {
                             self.v_stop();
                         }
@@ -468,6 +490,10 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
                 self.vs.a.mk(VNode::Sort(l1))
             }
             VNode::Lit(l) => self.v_infer_lit(l, false),
+            VNode::Big(_) => {
+                let t = self.b.e_nat;
+                self.v_eval(t, VEnv::NIL, VSub::ID)
+            }
             VNode::Lam(dom, clo) => {
                 let mut c = clo;
                 c.typed = true;

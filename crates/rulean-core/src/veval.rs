@@ -35,7 +35,9 @@ const LEVEL_BITS: u32 = 14;
 /// The largest recursion depth of `v_mask`. A deeper node gets the full mask, which is always correct.
 const MASK_DEPTH: u32 = 512;
 /// The largest recursion depth of engine V. A deeper term makes engine V stop, and engine R checks the declaration.
-pub const V_MAX_DEPTH: u32 = 2048;
+pub const V_MAX_DEPTH: u32 = 32768;
+/// The largest nesting of `v_whnf`, `v_whnf_core` and `v_eq` in engine V. A unary recursion on a large literal nests these calls once for each unit of the literal, and such a check stops early. The limit of `V_MAX_DEPTH` applies to the nesting of terms, such as a long chain of `let` or of beta redexes.
+pub const V_RED_DEPTH: u32 = 2048;
 /// The largest number of unfolds of engine V in one check. A check that needs more makes engine V stop, and engine R checks the declaration. A unary recursion on a large literal, such as `Nat.sub x 4294967296` with a local `x`, then costs a bounded time.
 pub const V_FUEL: u32 = 1 << 17;
 /// The mask with all 64 bits.
@@ -161,6 +163,8 @@ pub struct VState {
     /// True after engine V stopped. Each function then returns at once.
     pub bad: bool,
     pub(crate) depth: u32,
+    /// The nesting of `v_whnf`, `v_whnf_core` and `v_eq`.
+    pub(crate) rdepth: u32,
     /// The unfolds that the check can still do (`V_FUEL`).
     pub(crate) fuel: u32,
     /// The log2 of the sizes of the eval and infer memos and of the equality cache.
@@ -337,6 +341,7 @@ impl VState {
         self.stk.truncate(0);
         self.bad = false;
         self.depth = 0;
+        self.rdepth = 0;
         self.cut_hi = 0;
         self.env_len = 0;
         self.stats.resets += 1;

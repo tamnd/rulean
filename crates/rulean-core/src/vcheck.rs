@@ -29,6 +29,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         self.vs.env_len = n;
         self.vs.bad = false;
         self.vs.depth = 0;
+        self.vs.rdepth = 0;
         self.vs.fuel = V_FUEL;
         self.vs.stk.truncate(0);
     }
@@ -43,6 +44,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         }
         self.vs.bad = false;
         self.vs.depth = 0;
+        self.vs.rdepth = 0;
         self.vs.stk.truncate(0);
         ok
     }

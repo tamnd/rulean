@@ -9,7 +9,7 @@ use rulean_store::Base;
 use crate::source::Source;
 use crate::tc::Checker;
 use crate::vcheck::V_CHECK_BYTES;
-use crate::veval::V_MAX_DEPTH;
+use crate::veval::{V_MAX_DEPTH, V_RED_DEPTH};
 use crate::vvalue::{Slot, VEnv, VHead, VId, VNode, VSpine, VSub};
 
 impl<S: Source<B>, B: Base> Checker<S, B> {
@@ -32,12 +32,14 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         if m != VId::NONE {
             return m;
         }
-        if self.vs.depth >= V_MAX_DEPTH {
+        if self.vs.depth >= V_MAX_DEPTH || self.vs.rdepth >= V_RED_DEPTH {
             return self.v_stop();
         }
         self.vs.depth += 1;
+        self.vs.rdepth += 1;
         let w = self.v_whnf_core_loop(v);
         self.vs.depth -= 1;
+        self.vs.rdepth -= 1;
         w
     }
 
@@ -105,6 +107,10 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             VNode::Neu(VHead::Const(c, ls), sp) => (c, ls, sp),
             _ => return VId::NONE,
         };
+        let m = self.vs.a.memo(v, Slot::Unfold);
+        if m != VId::NONE {
+            return m;
+        }
         let body = self.v_delta_body(c, ls);
         if body == VId::NONE {
             return VId::NONE;
@@ -116,7 +122,11 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         }
         self.vs.fuel -= 1;
         self.vs.stats.unfolds += 1;
-        self.v_apply_spine(body, sp)
+        let r = self.v_apply_spine(body, sp);
+        if !self.vs.bad && r != VId::NONE {
+            self.vs.a.set_memo(v, Slot::Unfold, r);
+        }
+        r
     }
 
     /// The value of the body of the definition or theorem `c` with the levels `ls`, or `VId::NONE`.
@@ -169,12 +179,14 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         if m != VId::NONE {
             return m;
         }
-        if self.vs.depth >= V_MAX_DEPTH {
+        if self.vs.depth >= V_MAX_DEPTH || self.vs.rdepth >= V_RED_DEPTH {
             return self.v_stop();
         }
         self.vs.depth += 1;
+        self.vs.rdepth += 1;
         let w = self.v_whnf_loop(v);
         self.vs.depth -= 1;
+        self.vs.rdepth -= 1;
         w
     }
 

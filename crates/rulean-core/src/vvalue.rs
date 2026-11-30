@@ -93,11 +93,27 @@ pub enum VNode {
     Hole,
 }
 
-/// An environment is a run of `env_data`: bound variable `i` is entry `start + i`.
+/// An environment is a frame or a node. A frame is a run of `env_data` over the frame `base`: bound variable `i` is entry `tail + i` for an entry of the run, and the entries after the run are the entries of `base`. A node has bound variable 0 in `head` and the other entries in the environment `tail`. The form depends only on the length: an environment of at most `ENV_RUN` entries, or of a multiple of `ENV_RUN` entries, is a frame, so two environments with the same entries have the same form, and the hash-cons table gives them the same handle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct EnvNode {
-    start: u32,
+    /// Bound variable 0 of a node, or `u32::MAX` for a frame.
+    head: u32,
+    /// The environment after the head of a node, or the first entry of the run of a frame.
+    tail: u32,
+    /// The frame under the nodes of a node, or the frame under the run of a frame. `u32::MAX` is the empty environment.
+    base: u32,
+    /// The count of nodes above `base`, or 0 for a frame.
+    depth: u32,
+    /// The count of entries.
     len: u32,
+}
+
+/// The distance between two frame lengths. Each environment of at most `ENV_RUN` entries is a frame, so a push on a short environment copies it, and a read is one step. Above `ENV_RUN`, a read follows at most `ENV_RUN - 1` links to the top frame, and a push copies at most `ENV_RUN` entries, only at a multiple of `ENV_RUN`.
+const ENV_RUN: u32 = 64;
+
+/// The largest frame length that is not more than `n`.
+fn frame_floor(n: u32) -> u32 {
+    if n <= ENV_RUN { n } else { n - n % ENV_RUN }
 }
 
 /// A spine is a run of `spine_data`: argument `i` is entry `start + i`, the first argument first.
@@ -133,6 +149,8 @@ pub enum Slot {
     Type,
     /// The value of a `Susp` node.
     Force,
+    /// The result of one delta step on a `Neu` node with a constant head. It uses the field of `Force`, because a `Susp` node is never a `Neu` node.
+    Unfold,
 }
 
 /// A value with its memo slots. The node and the memos of a value are in one record, so a read of a value and of its memos uses one cache line.
@@ -157,6 +175,8 @@ pub struct VArena {
     /// The hash of the entries of each environment before the last step of the hash, so that a push extends it.
     env_hashes: Vec<u32>,
     env_data: Vec<VId>,
+    /// The entries of a new frame, bound variable 0 first.
+    env_scratch: Vec<VId>,
     spines: Vec<SpineNode>,
     /// True for each spine with an argument that has a local.
     spine_open: Vec<bool>,
@@ -245,6 +265,7 @@ impl VArena {
             envs: Vec::new(),
             env_hashes: Vec::new(),
             env_data: Vec::new(),
+            env_scratch: Vec::new(),
             spines: Vec::new(),
             spine_hashes: Vec::new(),
             spine_data: Vec::new(),
@@ -543,7 +564,14 @@ impl VArena {
             Slot::WhnfCore => VId(self.recs[i].whnf_core),
             Slot::Whnf => VId(self.recs[i].whnf),
             Slot::Type => VId(self.recs[i].ty),
-            Slot::Force => VId(self.recs[i].forced),
+            Slot::Force => match self.recs[i].node {
+                VNode::Susp(..) => VId(self.recs[i].forced),
+                _ => VId::NONE,
+            },
+            Slot::Unfold => match self.recs[i].node {
+                VNode::Neu(..) => VId(self.recs[i].forced),
+                _ => VId::NONE,
+            },
         }
     }
 
@@ -554,15 +582,18 @@ impl VArena {
             Slot::WhnfCore => self.recs[i].whnf_core = r.0,
             Slot::Whnf => self.recs[i].whnf = r.0,
             Slot::Type => self.recs[i].ty = r.0,
-            Slot::Force => self.recs[i].forced = r.0,
+            Slot::Force | Slot::Unfold => self.recs[i].forced = r.0,
         }
     }
 
-    /// The environment with `head` as bound variable 0 and `tail` after it. The entries of `tail` are copied, so the cost is the length of `tail`.
+    /// The environment with `head` as bound variable 0 and `tail` after it. A result of at most `ENV_RUN` entries is a frame, and the cost is its length. Else, except at a multiple of `ENV_RUN`, this is one probe of a node, so the cost does not depend on the length of `tail`.
     pub fn push_env(&mut self, tail: VEnv, head: VId) -> VEnv {
-        let raw = hash::mix(self.env_raw_hash(tail), head.0);
         let n = self.env_len(tail) + 1;
-        let t = self.env_start(tail);
+        if n > ENV_RUN {
+            return self.env_build(tail, &[head], false);
+        }
+        let raw = hash::mix(self.env_raw_hash(tail), head.0);
+        let t = self.flat_start(tail);
         let h = hash::finish(raw);
         let mut pos = self.env_table.start(h);
         let mut found = VEnv::NIL;
@@ -573,9 +604,11 @@ impl VArena {
                 Probe::Full(h2, x) => {
                     let e = self.envs[x as usize];
                     if h2 == h
+                        && e.depth == 0
                         && e.len == n
-                        && self.env_data[e.start as usize] == head
-                        && self.env_runs_equal(e.start + 1, t, n - 1)
+                        && e.base == VEnv::NIL.0
+                        && self.env_data[e.tail as usize] == head
+                        && self.env_runs_equal(e.tail + 1, t, n - 1)
                     {
                         found = VEnv(rulean_store::ids::low(x));
                         walking = false;
@@ -596,10 +629,10 @@ impl VArena {
             self.env_data.push(x);
             i += 1;
         }
-        self.env_insert(pos, h, raw, start, n)
+        self.flat_insert(pos, h, raw, start, n)
     }
 
-    /// The environment that `push_env` gives when it pushes `xs[0]`, then `xs[1]` and so on, on `tail`. The last value of `xs` is bound variable 0. The entries of `tail` are copied once, so the cost is the length of the result.
+    /// The environment that `push_env` gives when it pushes `xs[0]`, then `xs[1]` and so on, on `tail`. The last value of `xs` is bound variable 0. Only the result is made, and not the environments between.
     pub fn push_env_many(&mut self, tail: VEnv, xs: &[VId]) -> VEnv {
         let k = xs.len() as u32;
         if k == 0 {
@@ -608,15 +641,18 @@ impl VArena {
         if k == 1 {
             return self.push_env(tail, xs[0]);
         }
+        let lt = self.env_len(tail);
+        let n = lt + k;
+        if n > ENV_RUN {
+            return self.env_build(tail, xs, false);
+        }
         let mut raw = self.env_raw_hash(tail);
         let mut i = 0;
         while i < xs.len() {
             raw = hash::mix(raw, xs[i].0);
             i += 1;
         }
-        let lt = self.env_len(tail);
-        let n = lt + k;
-        let t = self.env_start(tail);
+        let t = self.flat_start(tail);
         let h = hash::finish(raw);
         let mut pos = self.env_table.start(h);
         let mut found = VEnv::NIL;
@@ -627,9 +663,11 @@ impl VArena {
                 Probe::Full(h2, x) => {
                     let e = self.envs[x as usize];
                     if h2 == h
+                        && e.depth == 0
                         && e.len == n
-                        && self.env_run_is_rev(e.start, xs)
-                        && self.env_runs_equal(e.start + k, t, lt)
+                        && e.base == VEnv::NIL.0
+                        && self.env_run_is_rev(e.tail, xs)
+                        && self.env_runs_equal(e.tail + k, t, lt)
                     {
                         found = VEnv(rulean_store::ids::low(x));
                         walking = false;
@@ -654,19 +692,7 @@ impl VArena {
             self.env_data.push(x);
             i += 1;
         }
-        self.env_insert(pos, h, raw, start, n)
-    }
-
-    /// True if the run at `start` holds the entries `xs` in the reverse order: the last value of `xs` first.
-    fn env_run_is_rev(&self, start: u32, xs: &[VId]) -> bool {
-        let n = xs.len();
-        let mut i = 0;
-        let mut same = true;
-        while same && i < n {
-            same = self.env_data[start as usize + i] == xs[n - 1 - i];
-            i += 1;
-        }
-        same
+        self.flat_insert(pos, h, raw, start, n)
     }
 
     /// The environment with the entries `xs`, where `xs[i]` is bound variable `i`.
@@ -674,6 +700,9 @@ impl VArena {
         let n = xs.len() as u32;
         if n == 0 {
             return VEnv::NIL;
+        }
+        if n > ENV_RUN {
+            return self.env_build(VEnv::NIL, xs, true);
         }
         let mut raw = SEED_ENV;
         let mut k = xs.len();
@@ -690,7 +719,12 @@ impl VArena {
                 Probe::Free => walking = false,
                 Probe::Full(h2, x) => {
                     let e = self.envs[x as usize];
-                    if h2 == h && e.len == n && self.env_run_is(e.start, xs) {
+                    if h2 == h
+                        && e.depth == 0
+                        && e.len == n
+                        && e.base == VEnv::NIL.0
+                        && self.env_run_is(e.tail, xs)
+                    {
                         found = VEnv(rulean_store::ids::low(x));
                         walking = false;
                     } else {
@@ -708,18 +742,263 @@ impl VArena {
             self.env_data.push(xs[i]);
             i += 1;
         }
-        self.env_insert(pos, h, raw, start, n)
+        self.flat_insert(pos, h, raw, start, n)
     }
 
-    /// Adds the environment of the run (`start`, `n`) at the free position `pos` of the table.
-    fn env_insert(&mut self, pos: usize, h: u32, raw: u32, start: u32, n: u32) -> VEnv {
-        let e = VEnv(self.envs.len() as u32);
+    /// The first entry of the run of the flat frame `env`, or 0 for the empty environment. `env` has at most `ENV_RUN` entries, so it is a frame with no frame below it.
+    fn flat_start(&self, env: VEnv) -> u32 {
+        if env == VEnv::NIL {
+            0
+        } else {
+            self.envs[env.0 as usize].tail
+        }
+    }
+
+    /// True if the runs of `n` entries at `a` and `b` of `env_data` are the same.
+    fn env_runs_equal(&self, a: u32, b: u32, n: u32) -> bool {
+        let mut i = 0;
+        let mut same = true;
+        while same && i < n {
+            same = self.env_data[(a + i) as usize] == self.env_data[(b + i) as usize];
+            i += 1;
+        }
+        same
+    }
+
+    /// True if the run at `start` holds the entries `xs` in order.
+    fn env_run_is(&self, start: u32, xs: &[VId]) -> bool {
+        let mut i = 0;
+        let mut same = true;
+        while same && i < xs.len() {
+            same = self.env_data[start as usize + i] == xs[i];
+            i += 1;
+        }
+        same
+    }
+
+    /// True if the run at `start` holds the entries `xs` in the reverse order: the last value of `xs` first.
+    fn env_run_is_rev(&self, start: u32, xs: &[VId]) -> bool {
+        let n = xs.len();
+        let mut i = 0;
+        let mut same = true;
+        while same && i < n {
+            same = self.env_data[start as usize + i] == xs[n - 1 - i];
+            i += 1;
+        }
+        same
+    }
+
+    /// Adds the flat frame of the run of `n` entries at `start`, with the hash `h` at the free slot `pos` of the table.
+    fn flat_insert(&mut self, pos: usize, h: u32, raw: u32, start: u32, n: u32) -> VEnv {
         let open = self.run_open(&self.env_data, start, n);
+        let e = VEnv(self.envs.len() as u32);
+        self.envs.push(EnvNode {
+            head: u32::MAX,
+            tail: start,
+            base: VEnv::NIL.0,
+            depth: 0,
+            len: n,
+        });
         self.env_open.push(open);
-        self.envs.push(EnvNode { start, len: n });
         self.env_hashes.push(raw);
         self.env_table.put(pos, h, e.0 as Raw);
         e
+    }
+
+    /// Push `p` of `env_build`: `xs[p]`, or `xs[len - 1 - p]` if `rev` is true.
+    fn env_pick(xs: &[VId], p: u32, rev: bool) -> VId {
+        if rev {
+            xs[xs.len() - 1 - p as usize]
+        } else {
+            xs[p as usize]
+        }
+    }
+
+    /// The environment of the pushes of `xs` on `tail`, as `push_env_many`, for a result of more than `ENV_RUN` entries. Each frame length (`frame_floor`) on the way up to the result is a frame. A frame holds at most `ENV_RUN` entries of its own and links to the frame below it, so a step copies at most `ENV_RUN` entries. Each push above the last frame is one node.
+    fn env_build(&mut self, tail: VEnv, xs: &[VId], rev: bool) -> VEnv {
+        let k = xs.len() as u32;
+        let mut e = tail;
+        let mut l = self.env_len(tail);
+        let mut j: u32 = 0;
+        let mut framing = true;
+        while framing && j < k {
+            let target = frame_floor(l + k - j);
+            if target <= l {
+                framing = false;
+            } else {
+                // The next frame length above `l`, and the length of the frame below it.
+                let f = if target <= ENV_RUN {
+                    target
+                } else {
+                    core::cmp::min(target, l - l % ENV_RUN + ENV_RUN)
+                };
+                let lo = if f < 2 * ENV_RUN { 0 } else { f - ENV_RUN };
+                let m = f - l;
+                self.env_scratch.truncate(0);
+                let mut p = j + m;
+                while p > j {
+                    p -= 1;
+                    self.env_scratch.push(Self::env_pick(xs, p, rev));
+                }
+                let mut raw = self.env_raw_hash(e);
+                let mut p = j;
+                while p < j + m {
+                    raw = hash::mix(raw, Self::env_pick(xs, p, rev).0);
+                    p += 1;
+                }
+                let lower = self.env_append_scratch(e, lo);
+                e = self.env_frame(raw, lower, f);
+                j += m;
+                l = f;
+            }
+        }
+        while j < k {
+            e = self.env_node(e, Self::env_pick(xs, j, rev));
+            j += 1;
+        }
+        e
+    }
+
+    /// Adds the entries of `env` above the length `lo` to `env_scratch`, bound variable 0 first, and gives the frame of length `lo` in `env`. If `lo` is 0, all the entries go to `env_scratch`, and the result is the empty environment.
+    fn env_append_scratch(&mut self, env: VEnv, lo: u32) -> VEnv {
+        let mut e = env;
+        while e != VEnv::NIL && self.envs[e.0 as usize].depth > 0 {
+            let x = self.envs[e.0 as usize];
+            self.env_scratch.push(VId(x.head));
+            e = VEnv(x.tail);
+        }
+        if lo > 0 {
+            return e;
+        }
+        while e != VEnv::NIL {
+            let x = self.envs[e.0 as usize];
+            let own = self.frame_own(x);
+            let mut i = 0;
+            while i < own {
+                let v = self.env_data[(x.tail + i) as usize];
+                self.env_scratch.push(v);
+                i += 1;
+            }
+            e = VEnv(x.base);
+        }
+        VEnv::NIL
+    }
+
+    /// The count of entries that the frame `x` holds itself, and not in the frame below it.
+    fn frame_own(&self, x: EnvNode) -> u32 {
+        if x.base == VEnv::NIL.0 {
+            x.len
+        } else {
+            x.len - self.envs[x.base as usize].len
+        }
+    }
+
+    /// The node with `head` as bound variable 0 over `tail`. The result is not a frame length, so a node is its canonical form.
+    fn env_node(&mut self, tail: VEnv, head: VId) -> VEnv {
+        let raw = hash::mix(self.env_raw_hash(tail), head.0);
+        let h = hash::finish(raw);
+        let mut pos = self.env_table.start(h);
+        let mut found = VEnv::NIL;
+        let mut walking = true;
+        while walking {
+            match self.env_table.get(pos) {
+                Probe::Free => walking = false,
+                Probe::Full(h2, x) => {
+                    let e = self.envs[x as usize];
+                    if h2 == h && e.depth > 0 && e.head == head.0 && e.tail == tail.0 {
+                        found = VEnv(rulean_store::ids::low(x));
+                        walking = false;
+                    } else {
+                        pos = self.env_table.next(pos);
+                    }
+                }
+            }
+        }
+        if found != VEnv::NIL {
+            return found;
+        }
+        let t = self.envs[tail.0 as usize];
+        let (base, depth) = if t.depth > 0 {
+            (t.base, t.depth + 1)
+        } else {
+            (tail.0, 1)
+        };
+        let open = self.value_open(head) || self.env_open[tail.0 as usize];
+        let e = VEnv(self.envs.len() as u32);
+        self.envs.push(EnvNode {
+            head: head.0,
+            tail: tail.0,
+            base,
+            depth,
+            len: t.len + 1,
+        });
+        self.env_open.push(open);
+        self.env_hashes.push(raw);
+        self.env_table.put(pos, h, e.0 as Raw);
+        e
+    }
+
+    /// The frame of `len` entries with the entries in `env_scratch` over the frame `lower`. `raw` is the hash of the entries before the last step.
+    fn env_frame(&mut self, raw: u32, lower: VEnv, len: u32) -> VEnv {
+        let h = hash::finish(raw);
+        let mut pos = self.env_table.start(h);
+        let mut found = VEnv::NIL;
+        let mut walking = true;
+        while walking {
+            match self.env_table.get(pos) {
+                Probe::Free => walking = false,
+                Probe::Full(h2, x) => {
+                    let e = self.envs[x as usize];
+                    let same = h2 == h && e.depth == 0 && e.len == len && e.base == lower.0;
+                    if same && self.env_frame_is(e.tail) {
+                        found = VEnv(rulean_store::ids::low(x));
+                        walking = false;
+                    } else {
+                        pos = self.env_table.next(pos);
+                    }
+                }
+            }
+        }
+        if found != VEnv::NIL {
+            return found;
+        }
+        let start = self.env_data.len() as u32;
+        let mut i = 0;
+        let mut open = self.env_is_open(lower);
+        while i < self.env_scratch.len() {
+            let x = self.env_scratch[i];
+            open = open || self.value_open(x);
+            self.env_data.push(x);
+            i += 1;
+        }
+        let e = VEnv(self.envs.len() as u32);
+        self.envs.push(EnvNode {
+            head: u32::MAX,
+            tail: start,
+            base: lower.0,
+            depth: 0,
+            len,
+        });
+        self.env_open.push(open);
+        self.env_hashes.push(raw);
+        self.env_table.put(pos, h, e.0 as Raw);
+        e
+    }
+
+    /// True if the run at `start` holds the entries of `env_scratch`.
+    fn env_frame_is(&self, start: u32) -> bool {
+        let mut i = 0;
+        let mut same = true;
+        while same && i < self.env_scratch.len() {
+            same = self.env_data[start as usize + i] == self.env_scratch[i];
+            i += 1;
+        }
+        same
+    }
+
+    /// True if `x` is a value with a local. A hole and `VId::NONE` have no local.
+    fn value_open(&self, x: VId) -> bool {
+        x != VId::NONE && (x.0 as usize) < self.recs.len() && self.recs[x.0 as usize].open
     }
 
     /// The hash of the entries of `env` before the last step.
@@ -731,37 +1010,6 @@ impl VArena {
         }
     }
 
-    /// The first entry of the run of `env` in `env_data`, or 0 for the empty environment.
-    fn env_start(&self, env: VEnv) -> u32 {
-        if env == VEnv::NIL {
-            0
-        } else {
-            self.envs[env.0 as usize].start
-        }
-    }
-
-    /// True if the runs of `n` entries at `a` and at `b` are equal.
-    fn env_runs_equal(&self, a: u32, b: u32, n: u32) -> bool {
-        let mut i = 0;
-        let mut same = true;
-        while same && i < n {
-            same = self.env_data[(a + i) as usize] == self.env_data[(b + i) as usize];
-            i += 1;
-        }
-        same
-    }
-
-    /// True if the run at `start` holds the entries `xs`.
-    fn env_run_is(&self, start: u32, xs: &[VId]) -> bool {
-        let mut i = 0;
-        let mut same = true;
-        while same && i < xs.len() {
-            same = self.env_data[start as usize + i] == xs[i];
-            i += 1;
-        }
-        same
-    }
-
     /// The number of entries of `env`.
     pub fn env_len(&self, env: VEnv) -> u32 {
         if env == VEnv::NIL {
@@ -771,12 +1019,45 @@ impl VArena {
         }
     }
 
-    /// Bound variable `i` of `env`, or `VId::NONE` if `env` has at most `i` entries.
+    /// Bound variable `i` of `env`, or `VId::NONE` if `env` has at most `i` entries. A read below the nodes goes to the frame in one step, so a read follows at most `ENV_RUN - 1` links and then one link for each `ENV_RUN` entries below the top frame.
+    #[inline]
     pub fn env_get(&self, env: VEnv, i: u32) -> VId {
-        if i >= self.env_len(env) {
+        if env == VEnv::NIL {
             return VId::NONE;
         }
-        self.env_data[(self.envs[env.0 as usize].start + i) as usize]
+        let x = self.envs[env.0 as usize];
+        if i >= x.len {
+            return VId::NONE;
+        }
+        if x.depth == 0 && x.base == VEnv::NIL.0 {
+            return self.env_data[(x.tail + i) as usize];
+        }
+        self.env_get_deep(x, i)
+    }
+
+    /// The slow path of `env_get`: entry `i` of the environment `x`, which has links or a lower frame.
+    #[inline(never)]
+    fn env_get_deep(&self, x: EnvNode, i: u32) -> VId {
+        let mut x = x;
+        let mut k = i;
+        if x.depth > 0 && k >= x.depth {
+            k -= x.depth;
+            x = self.envs[x.base as usize];
+        }
+        while x.depth > 0 && k > 0 {
+            x = self.envs[x.tail as usize];
+            k -= 1;
+        }
+        if x.depth > 0 {
+            return VId(x.head);
+        }
+        let mut own = self.frame_own(x);
+        while k >= own {
+            k -= own;
+            x = self.envs[x.base as usize];
+            own = self.frame_own(x);
+        }
+        self.env_data[(x.tail + k) as usize]
     }
 
     /// The hash of the arguments of `sp` before the last step.
@@ -962,6 +1243,70 @@ mod tests {
         assert_eq!(out, v);
         a.spine_args(VSpine::NIL, &mut out);
         assert!(out.is_empty());
+    }
+
+    #[test]
+    fn environments_match_a_flat_model() {
+        // A linear congruential generator makes a fixed series of steps, so the test is the same on each run.
+        let mut a = VArena::new();
+        let v: Vec<VId> = (0..6u32).map(|i| a.mk(VNode::Small(i, 0))).collect();
+        let mut seed: u32 = 12345;
+        let mut envs: Vec<(VEnv, Vec<VId>)> = alloc::vec![(VEnv::NIL, Vec::new())];
+        for _ in 0..4000 {
+            seed = seed.wrapping_mul(1103515245).wrapping_add(12345);
+            let pick = (seed >> 8) as usize % envs.len();
+            let (e, model) = envs[pick].clone();
+            seed = seed.wrapping_mul(1103515245).wrapping_add(12345);
+            let op = (seed >> 8) % 4;
+            seed = seed.wrapping_mul(1103515245).wrapping_add(12345);
+            let k = 1 + (seed >> 8) as usize % 70;
+            let xs: Vec<VId> = (0..k)
+                .map(|j| v[(j * 7 + (seed as usize >> 4)) % 6])
+                .collect();
+            let (e2, m2) = match op {
+                0 => {
+                    let mut m = model.clone();
+                    m.insert(0, xs[0]);
+                    (a.push_env(e, xs[0]), m)
+                }
+                1 => {
+                    let mut m = model.clone();
+                    for &x in &xs {
+                        m.insert(0, x);
+                    }
+                    (a.push_env_many(e, &xs), m)
+                }
+                2 => {
+                    let mut m = model.clone();
+                    m.splice(0..0, xs.iter().copied());
+                    let mut all = xs.clone();
+                    all.extend(model.iter().copied());
+                    (a.env_of(&all), m)
+                }
+                _ => {
+                    let mut e3 = e;
+                    let mut m = model.clone();
+                    for &x in &xs {
+                        e3 = a.push_env(e3, x);
+                        m.insert(0, x);
+                    }
+                    (e3, m)
+                }
+            };
+            assert_eq!(a.env_len(e2), m2.len() as u32);
+            for (i, &x) in m2.iter().enumerate() {
+                assert_eq!(a.env_get(e2, i as u32), x, "entry {i} of {}", m2.len());
+            }
+            // Two environments with the same entries have the same handle.
+            for (f, fm) in &envs {
+                if *fm == m2 {
+                    assert_eq!(*f, e2);
+                }
+            }
+            if m2.len() < 3000 {
+                envs.push((e2, m2));
+            }
+        }
     }
 
     #[test]

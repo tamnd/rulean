@@ -67,3 +67,9 @@ The hash-cons walk `probe` and `mk_app` use about as many samples as `inst_rec`,
 2. A cheaper stop of engine F. The time of engine F before a stop is lost. A stop that comes earlier loses less time, but a small arena slows the tests of 08.3. A budget of steps that grows with the size of the declaration can stop early on large proofs and still let the small loops of the perf tests run.
 3. Fewer new terms in engine R. Beta and `infer_lambda` make most of the new nodes. A cache of the instantiation of a body with the same arguments removes the nodes that are made again.
 4. The 80 G exit of M9 is not in reach with these steps. Engine F is not faster than engine R on Init. Section 11.28 makes engine F the default engine for conversion only, because then it uses about as many instructions as engine R on Init and on Std, and it passes more perf tests.
+
+## 08.7 The axiom tally
+
+After each accepted declaration, the check walks the type and the value of the declaration to find the axioms that it uses (spec 09.4). The walk visits each node of the declaration once, and a shared subterm of two declarations is visited again for each declaration. A time sample of engine V on Init gives `Axioms::of_expr` about 3.5% of the samples.
+
+Only the JSON report (`--report` and `--format json`) and the policy of `--axioms` read the axioms. The text output does not show them. So the check now computes the axioms only if one of these options is given (`Options::needs_axioms`). The verdict does not change, because the policy is the only part of the verdict that uses the axioms. On Init with no report and one thread, the default engine uses 78.43 G instructions in place of 81.56 G (the smallest of three runs).

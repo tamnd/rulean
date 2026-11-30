@@ -17,6 +17,12 @@ use crate::{expr, level};
 /// The largest number of lazy delta steps of one `v_eq` call.
 const DELTA_STEPS: u32 = 10_000;
 
+/// The steps of the offset view of one value (row O11 of spec 05.7.3), as `OFFSET_STEPS` of engine F.
+const OFFSET_STEPS: u32 = 16;
+
+/// The depth of the offset view in the second argument of `Nat.add`, as `OFFSET_DEPTH` of engine F.
+const OFFSET_DEPTH: u32 = 2;
+
 impl<S: Source<B>, B: Base> Checker<S, B> {
     /// True if engine V finds that `a` and `b` are definitionally equal at depth `d`.
     pub fn v_eq(&mut self, a: VId, b: VId, d: u32) -> bool {
@@ -84,7 +90,11 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         while !done && !self.vs.bad {
             let hx = self.v_height(x);
             let hy = self.v_height(y);
-            if hx == 0 && hy == 0 {
+            // The offset rule comes before each step, as `is_def_eq_offset` of engine R and `conv_offset` of engine F (row O11 of spec 05.7.3).
+            if self.v_eq_offset(x, y, d) {
+                found = true;
+                done = true;
+            } else if self.vs.bad || (hx == 0 && hy == 0) {
                 done = true;
             } else if steps >= DELTA_STEPS {
                 self.v_stop();
@@ -127,11 +137,13 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
                 } else if py != VId::NONE {
                     y = self.v_whnf_core(py);
                 } else {
+                    // The `Nat` extension applies also to a side with a local. A guard as in `lazy_delta_nat` of engine R makes more unfolds on Init, because the delta of `Nat.add` then goes through the recursor.
+                    let nat = true;
                     if c <= 0 {
-                        x = self.v_delta(x);
+                        x = self.v_delta(x, nat);
                     }
                     if c >= 0 {
-                        y = self.v_delta(y);
+                        y = self.v_delta(y, nat);
                     }
                 }
                 if !self.vs.bad
@@ -150,14 +162,16 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         if self.vs.bad {
             return false;
         }
-        // Projections whose structure reduces with delta.
-        let x2 = self.v_whnf(x);
-        let y2 = self.v_whnf(y);
+        // Projections whose structure reduces with delta, as `lazy_delta_proj_reduction` of engine R. The other sides keep their form: engine R does no full `whnf` here, and a full `whnf` of `Nat.succ (x + 32767)` with a local `x` makes a chain of `Nat.succ` as long as the literal.
+        let nat = !self.vs.a.is_open(x) && !self.vs.a.is_open(y);
+        let x2 = self.v_proj_delta(x, nat);
+        let y2 = self.v_proj_delta(y, nat);
         if self.vs.bad {
             return false;
         }
-        if (x2 != x || y2 != y) && (x2 == y2 || self.v_eq_struct(x2, y2, d)) {
-            return true;
+        // As in `is_def_eq_whnf` of engine R, a side that changes starts the equality again.
+        if x2 != x || y2 != y {
+            return self.v_eq(x2, y2, d);
         }
         self.v_eq_eta(x2, y2, d)
             || self.v_eq_eta(y2, x2, d)
@@ -166,6 +180,152 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             || self.v_eq_eta_struct(x2, y2, d)
             || self.v_eq_eta_struct(y2, x2, d)
             || self.v_eq_unit_like(x2, y2, d)
+    }
+
+    /// The offset rule (row O11 of spec 05.7.3), as `conv_offset` of engine F: true if `a` is `x + k` and `b` is `y + k` for the same literal `k > 0`, and `x` and `y` are equal. Without this rule, engine V compares `x + 2035` and `y + 2035` with one unfold of `Nat.add` for each unit of the literal, and it stops at the limit of the depth.
+    fn v_eq_offset(&mut self, a: VId, b: VId, d: u32) -> bool {
+        let on = self.pin_on(PIN_NAT) && self.pin_on(1);
+        if !on || !self.v_offset_head(a) || !self.v_offset_head(b) {
+            return false;
+        }
+        let (xa, ka) = self.v_nat_offset(a, OFFSET_DEPTH);
+        let (xb, kb) = self.v_nat_offset(b, OFFSET_DEPTH);
+        if self.vs.bad || xa == VId::NONE || xb == VId::NONE || ka != kb || ka == 0 {
+            return false;
+        }
+        self.v_eq(xa, xb, d)
+    }
+
+    /// True if `v` is an addition of type `Nat` or `Nat.succ x`, with no evaluation of an argument, as `offset_head` of engine F.
+    fn v_offset_head(&mut self, v: VId) -> bool {
+        let (c, ls, sp) = match self.vs.a.node(v) {
+            VNode::Neu(VHead::Const(c, ls), sp) => (c, ls, sp),
+            _ => return false,
+        };
+        let n = self.vs.a.spine_len(sp);
+        if c == self.b.nat_succ {
+            return n == 1;
+        }
+        if c == self.b.nat_op_names[0] {
+            return ls == self.st.level_list_empty() && n == 2;
+        }
+        let hadd = c == self.b.hadd_hadd && n == 6;
+        let add = c == self.b.add_add && n == 4;
+        if !hadd && !add {
+            return false;
+        }
+        let t = self.vs.a.spine_arg(sp, 0);
+        self.v_is_nat_type(t)
+    }
+
+    /// True if `t` is the type `Nat`, with no evaluation.
+    fn v_is_nat_type(&mut self, t: VId) -> bool {
+        match self.vs.a.node(t) {
+            VNode::Neu(VHead::Const(c, _), sp) => c == self.b.nat && sp == VSpine::NIL,
+            VNode::Susp(e, _, _) => matches!(self.st.node(e), Expr::Const(c, _) if c == self.b.nat),
+            _ => false,
+        }
+    }
+
+    /// The offset view of `v` (row O11 of spec 05.7.3), as `nat_offset` of engine F: a base `x` and a number `k` such that `v` is `Nat.succ` applied `k` times to `x`. The base is `VId::NONE` if `v` is the literal `k`. The view unfolds `HAdd.hAdd`, `Add.add` and `OfNat.ofNat`, reduces projections, and peels `Nat.add x n` if the view of `n` at depth `depth - 1` is a literal. Below the top, the view also unfolds the other definitions that are not a `Nat` operation. The view does at most `OFFSET_STEPS` steps.
+    fn v_nat_offset(&mut self, v: VId, depth: u32) -> (VId, u64) {
+        let mut w = v;
+        let mut k: u64 = 0;
+        let mut lit = false;
+        let mut go = true;
+        let mut steps = 0;
+        while go && steps < OFFSET_STEPS && !self.vs.bad {
+            steps += 1;
+            w = self.v_force(w);
+            let step = self.v_offset_step(w, depth, k);
+            match step {
+                OffsetStep::Next(w2, k2) => {
+                    w = w2;
+                    k = k2;
+                }
+                OffsetStep::Lit(k2) => {
+                    k = k2;
+                    lit = true;
+                    go = false;
+                }
+                OffsetStep::Stop => go = false,
+            }
+        }
+        if lit { (VId::NONE, k) } else { (w, k) }
+    }
+
+    /// One step of `v_nat_offset` on `w` with the offset `k`.
+    fn v_offset_step(&mut self, w: VId, depth: u32, k: u64) -> OffsetStep {
+        let (c, ls, sp) = match self.vs.a.node(w) {
+            VNode::Neu(VHead::Const(c, ls), sp) => (c, ls, sp),
+            VNode::Neu(VHead::Proj(..), _) => {
+                let p = self.v_proj_whnf(w);
+                if p == VId::NONE {
+                    return OffsetStep::Stop;
+                }
+                return OffsetStep::Next(self.v_whnf_core(p), k);
+            }
+            VNode::Lit(Literal::Nat(_)) | VNode::Big(_) => {
+                let r = match self.v_nat_of(w) {
+                    Some(r) => r,
+                    None => return OffsetStep::Stop,
+                };
+                let zero = rulean_nat::Nat::zero();
+                let x = self.v_nat_ref(r, &zero).to_u64();
+                return match x {
+                    Some(x) => match k.checked_add(x) {
+                        Some(s) => OffsetStep::Lit(s),
+                        None => OffsetStep::Stop,
+                    },
+                    None => OffsetStep::Stop,
+                };
+            }
+            _ => return OffsetStep::Stop,
+        };
+        let n = self.vs.a.spine_len(sp);
+        if c == self.b.nat_zero && sp == VSpine::NIL {
+            return OffsetStep::Lit(k);
+        }
+        if c == self.b.nat_succ && n == 1 {
+            return match k.checked_add(1) {
+                Some(s) => OffsetStep::Next(self.vs.a.spine_arg(sp, 0), s),
+                None => OffsetStep::Stop,
+            };
+        }
+        if c == self.b.nat_op_names[0] && ls == self.st.level_list_empty() && n == 2 {
+            if depth == 0 {
+                return OffsetStep::Stop;
+            }
+            let (x, m) = self.v_nat_offset(self.vs.a.spine_arg(sp, 1), depth - 1);
+            return match (x == VId::NONE, k.checked_add(m)) {
+                (true, Some(s)) => OffsetStep::Next(self.vs.a.spine_arg(sp, 0), s),
+                _ => OffsetStep::Stop,
+            };
+        }
+        let unfold = c == self.b.hadd_hadd
+            || c == self.b.add_add
+            || c == self.b.of_nat_of_nat
+            || (depth < OFFSET_DEPTH && self.nat_op_name_index(c) >= self.b.nat_op_names.len());
+        if unfold && self.v_height(w) > 0 {
+            return OffsetStep::Next(self.v_delta(w, false), k);
+        }
+        OffsetStep::Stop
+    }
+
+    /// `whnf_core` of the field of a projection `v` whose structure reduces to a constructor application with delta. Else `v`.
+    fn v_proj_delta(&mut self, v: VId, nat: bool) -> VId {
+        let p = self.v_proj_whnf(v);
+        if self.vs.bad {
+            return v;
+        }
+        if p != VId::NONE {
+            return self.v_whnf_core(p);
+        }
+        if !nat {
+            return v;
+        }
+        let n = self.v_nat_step(v);
+        if n == VId::NONE || self.vs.bad { v } else { n }
     }
 
     /// True if `a` is a string literal, `b` is `String.ofList` applied to one argument, and the constructor form of `a` is equal to `b`.
@@ -216,9 +376,9 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         h >= 2 && h != u32::MAX && self.nat_op_name_index(c) == self.b.nat_op_names.len()
     }
 
-    /// One delta step of lazy delta: the `Nat` extension if it applies, else the unfold of the head. Then `whnf_core`. The `Nat` extension comes only in the step of the side that lazy delta unfolds, as in engine F (`conv_delta`).
-    fn v_delta(&mut self, v: VId) -> VId {
-        let n = self.v_nat_step(v);
+    /// One delta step of lazy delta: the `Nat` extension if `nat` is true and it applies, else the unfold of the head. Then `whnf_core`. The `Nat` extension comes only in the step of the side that lazy delta unfolds, as in engine F (`conv_delta`).
+    fn v_delta(&mut self, v: VId, nat: bool) -> VId {
+        let n = if nat { self.v_nat_step(v) } else { VId::NONE };
         let u = if n != VId::NONE { n } else { self.v_unfold(v) };
         self.v_whnf_core(u)
     }
@@ -451,4 +611,14 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         }
         ok
     }
+}
+
+/// One step of the offset view (`v_nat_offset`).
+enum OffsetStep {
+    /// The next value and the new offset.
+    Next(VId, u64),
+    /// The value is the literal with this offset.
+    Lit(u64),
+    /// The view stops at this value.
+    Stop,
 }

@@ -144,11 +144,17 @@ pub struct VArena {
     whnf: Vec<u32>,
     types: Vec<u32>,
     forced: Vec<u32>,
+    /// True for each value that has a local, as `has_fvar` of a term in engine R.
+    open: Vec<bool>,
     envs: Vec<EnvNode>,
+    /// True for each environment with an entry that has a local.
+    env_open: Vec<bool>,
     /// The hash of the entries of each environment before the last step of the hash, so that a push extends it.
     env_hashes: Vec<u32>,
     env_data: Vec<VId>,
     spines: Vec<SpineNode>,
+    /// True for each spine with an argument that has a local.
+    spine_open: Vec<bool>,
     /// The hash of the arguments of each spine before the last step of the hash, so that an append extends it.
     spine_hashes: Vec<u32>,
     spine_data: Vec<VId>,
@@ -235,6 +241,9 @@ impl VArena {
             whnf: Vec::new(),
             types: Vec::new(),
             forced: Vec::new(),
+            open: Vec::new(),
+            env_open: Vec::new(),
+            spine_open: Vec::new(),
             envs: Vec::new(),
             env_hashes: Vec::new(),
             env_data: Vec::new(),
@@ -271,6 +280,9 @@ impl VArena {
         self.whnf.truncate(0);
         self.types.truncate(0);
         self.forced.truncate(0);
+        self.open.truncate(0);
+        self.env_open.truncate(0);
+        self.spine_open.truncate(0);
         self.envs.truncate(0);
         self.env_hashes.truncate(0);
         self.env_data.truncate(0);
@@ -376,6 +388,8 @@ impl VArena {
             return found;
         }
         let v = VId(self.nodes.len() as u32);
+        let open = self.node_open(n);
+        self.open.push(open);
         self.nodes.push(n);
         self.hashes.push(h);
         self.whnf_core.push(u32::MAX);
@@ -384,6 +398,49 @@ impl VArena {
         self.forced.push(u32::MAX);
         self.value_table.put(pos, h, v.0 as Raw);
         v
+    }
+
+    /// True if the node `n` has a local.
+    fn node_open(&self, n: VNode) -> bool {
+        match n {
+            VNode::Pi(d, c) | VNode::Lam(d, c) => {
+                self.open[d.0 as usize] || self.env_is_open(c.env)
+            }
+            VNode::Neu(VHead::Local(..), _) => true,
+            VNode::Neu(VHead::Const(..), sp) => self.spine_is_open(sp),
+            VNode::Neu(VHead::Proj(_, _, w), sp) => {
+                self.open[w.0 as usize] || self.spine_is_open(sp)
+            }
+            VNode::Susp(_, env, _) => self.env_is_open(env),
+            _ => false,
+        }
+    }
+
+    /// True if the value `v` has a local. Engine R tries the `Nat` extension in lazy delta only on terms with no local, and engine V uses this bit for the same rule.
+    pub fn is_open(&self, v: VId) -> bool {
+        self.open[v.0 as usize]
+    }
+
+    /// True if an entry of `env` has a local.
+    pub fn env_is_open(&self, env: VEnv) -> bool {
+        env != VEnv::NIL && self.env_open[env.0 as usize]
+    }
+
+    /// True if an argument of `sp` has a local.
+    pub fn spine_is_open(&self, sp: VSpine) -> bool {
+        sp != VSpine::NIL && self.spine_open[sp.0 as usize]
+    }
+
+    /// True if an entry of the run of `n` entries at `start` of `data` has a local.
+    fn run_open(&self, data: &[VId], start: u32, n: u32) -> bool {
+        let mut i = 0;
+        let mut open = false;
+        while !open && i < n {
+            let x = data[(start + i) as usize];
+            open = x != VId::NONE && (x.0 as usize) < self.open.len() && self.open[x.0 as usize];
+            i += 1;
+        }
+        open
     }
 
     /// The node of the value `v`.
@@ -522,6 +579,8 @@ impl VArena {
     /// Adds the environment of the run (`start`, `n`) at the free position `pos` of the table.
     fn env_insert(&mut self, pos: usize, h: u32, raw: u32, start: u32, n: u32) -> VEnv {
         let e = VEnv(self.envs.len() as u32);
+        let open = self.run_open(&self.env_data, start, n);
+        self.env_open.push(open);
         self.envs.push(EnvNode { start, len: n });
         self.env_hashes.push(raw);
         self.env_table.put(pos, h, e.0 as Raw);
@@ -643,6 +702,8 @@ impl VArena {
             k += 1;
         }
         let sp = VSpine(self.spines.len() as u32);
+        let open = self.run_open(&self.spine_data, start, n);
+        self.spine_open.push(open);
         self.spines.push(SpineNode { start, len: n });
         self.spine_hashes.push(raw);
         self.spine_table.put(pos, h, sp.0 as Raw);

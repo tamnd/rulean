@@ -50,6 +50,7 @@ pub mod vcheck;
 pub mod vdefeq;
 pub mod veval;
 pub mod vinfer;
+pub mod vreduce;
 pub mod vvalue;
 pub mod vwhnf;
 pub mod whnf;

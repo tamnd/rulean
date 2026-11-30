@@ -212,8 +212,8 @@ pub fn json(r: &Report) -> String {
     ));
     let v = &r.v_stats;
     s.push_str(&format!(
-        "  \"engine_v\": {{ \"accepted\": {}, \"declined\": {}, \"disagree\": {}, \"evals\": {}, \"eval_hits\": {}, \"infers\": {}, \"infer_hits\": {}, \"eqs\": {}, \"eq_hits\": {}, \"resets\": {} }},\n",
-        v.accepted, v.declined, v.disagree, v.evals, v.eval_hits, v.infers, v.infer_hits, v.eqs, v.eq_hits, v.resets
+        "  \"engine_v\": {{ \"accepted\": {}, \"declined\": {}, \"disagree\": {}, \"evals\": {}, \"eval_hits\": {}, \"infers\": {}, \"infer_hits\": {}, \"eqs\": {}, \"eq_hits\": {}, \"resets\": {}, \"unfolds\": {}, \"fuel_stops\": {} }},\n",
+        v.accepted, v.declined, v.disagree, v.evals, v.eval_hits, v.infers, v.infer_hits, v.eqs, v.eq_hits, v.resets, v.unfolds, v.fuel_stops
     ));
     let t = &r.s_stats;
     s.push_str(&format!(

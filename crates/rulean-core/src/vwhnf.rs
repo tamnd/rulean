@@ -2,12 +2,14 @@
 //!
 //! `v_whnf_core(v)` does the steps that need no delta: the force of a `Susp` node, the unfold of a `let` local at the head, and the projection of a constructor application. Beta is done by `v_apply`, so a value never has a lambda at the head of a spine. `v_whnf(v)` also does delta. Each result goes into the memo slot of the value.
 //!
-//! This step has no iota, no quotient rules and no `Nat` or `String` extensions. A value that needs them stays stuck, the equality of engine V then gives false, and engine R checks the declaration.
+//! The iota, quotient, `Nat` and `String` rules are in `vreduce`. A value that needs a rule that engine V does not have stays stuck. The equality of engine V then gives false, and the other engine checks the declaration.
 
 use rulean_store::Base;
 
 use crate::source::Source;
 use crate::tc::Checker;
+use crate::vcheck::V_CHECK_BYTES;
+use crate::veval::V_MAX_DEPTH;
 use crate::vvalue::{Slot, VEnv, VHead, VId, VNode, VSpine, VSub};
 
 impl<S: Source<B>, B: Base> Checker<S, B> {
@@ -15,13 +17,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
     pub(crate) fn v_apply_spine(&mut self, f: VId, sp: VSpine) -> VId {
         let b = self.vs.stk.len();
         let n = self.vs.a.spine_push_args(sp, &mut self.vs.stk);
-        let mut r = f;
-        let mut i = 0;
-        while i < n && !self.vs.bad {
-            let a = self.vs.stk[b + i];
-            r = self.v_apply(r, a);
-            i += 1;
-        }
+        let r = self.v_apply_stk(f, b, n);
         self.vs.stk.truncate(b);
         r
     }
@@ -36,6 +32,17 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         if m != VId::NONE {
             return m;
         }
+        if self.vs.depth >= V_MAX_DEPTH {
+            return self.v_stop();
+        }
+        self.vs.depth += 1;
+        let w = self.v_whnf_core_loop(v);
+        self.vs.depth -= 1;
+        w
+    }
+
+    /// The steps of `v_whnf_core` on `v`, which has no memo entry.
+    fn v_whnf_core_loop(&mut self, v: VId) -> VId {
         let mut w = v;
         let mut going = true;
         while going && !self.vs.bad {
@@ -67,12 +74,18 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
                 let ww = self.v_whnf_core(w);
                 self.v_proj_step(i, ww, sp)
             }
+            VNode::Neu(VHead::Const(c, ls), sp) => self.v_iota(c, ls, sp),
             _ => VId::NONE,
         }
     }
 
     /// The field `i` of the structure value `w` applied to `sp`, or `VId::NONE` if `w` is not a constructor application.
     fn v_proj_step(&mut self, i: u32, w: VId, sp: VSpine) -> VId {
+        if self.vs.bad {
+            return VId::NONE;
+        }
+        // A string literal becomes its constructor form, as in `reduce_proj_core` of engine R.
+        let w = self.v_str_whnf(w);
         if self.vs.bad {
             return VId::NONE;
         }
@@ -96,6 +109,13 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         if body == VId::NONE {
             return VId::NONE;
         }
+        // The fuel and the size of the arena bound the work of one check.
+        if self.vs.fuel == 0 || self.vs.a.live_bytes() > V_CHECK_BYTES {
+            self.vs.stats.fuel_stops += 1;
+            return self.v_stop();
+        }
+        self.vs.fuel -= 1;
+        self.vs.stats.unfolds += 1;
         self.v_apply_spine(body, sp)
     }
 
@@ -149,10 +169,27 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         if m != VId::NONE {
             return m;
         }
+        if self.vs.depth >= V_MAX_DEPTH {
+            return self.v_stop();
+        }
+        self.vs.depth += 1;
+        let w = self.v_whnf_loop(v);
+        self.vs.depth -= 1;
+        w
+    }
+
+    /// The steps of `v_whnf` on `v`, which has no memo entry.
+    fn v_whnf_loop(&mut self, v: VId) -> VId {
         let mut w = self.v_whnf_core(v);
         let mut going = true;
         while going && !self.vs.bad {
-            going = self.v_delta_step(&mut w);
+            let nv = self.v_nat_step(w);
+            if nv != VId::NONE {
+                w = nv;
+                going = false;
+            } else {
+                going = self.v_delta_step(&mut w);
+            }
         }
         if self.vs.bad {
             return VId::NONE;
@@ -177,7 +214,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
     }
 
     /// A stuck projection whose structure reduces to a constructor application with delta: the field applied to the spine. Else `VId::NONE`.
-    fn v_proj_whnf(&mut self, v: VId) -> VId {
+    pub(crate) fn v_proj_whnf(&mut self, v: VId) -> VId {
         match self.vs.a.node(v) {
             VNode::Neu(VHead::Proj(_, i, w), sp) => {
                 let ww = self.v_whnf(w);

@@ -113,6 +113,10 @@ The type of a value (for proof irrelevance, structure eta and the unit-like rule
 - Delta: the unfolding of `Neu(Const c ls, args)` is `apply(body value of (c, ls), args)`. The body value is made once for each (constant, levels) in the session.
 - Iota: the major premise gets its weak head normal form. If it is a constructor application, the right side of the rule is made once for each (recursor, rule, levels), and it is applied to the parameters, the motives, the minor premises and the fields. A `Nat` literal is a constructor application for this step. Structure eta for a recursor and the K rule are as in engine R.
 - `Nat` and `String`: the binary operations of `Nat` on two literals use `rulean-nat`, with the same rules as engine R (spec 05.5). A `String` literal is a constructor application only where a step needs it.
+- Large numbers: a result of a `Nat` operation with more than 2 limbs is a `Big(i)` value. The number is item `i` of a list of the arena, and it does not go into the store. Thus the store does not hash and keep each step of a long computation on large numbers. The arena list is cleared with the arena. Two literals compare their numbers, and a `Big` value has the type `Nat`. On the Arena test `perf/gf3-matrix-product`, this change decreases the time of engine V from 21.6 G to 18.0 G instructions, and engine F alone uses 18.7 G.
+- The operations read the operands by handle (zero, a number of the store or a number of the arena), and they do not copy a number.
+
+The code is in `vwhnf.rs` and `vreduce.rs`. Iota, structure eta for a recursor, the K rule, the `Quot` steps and the `Nat` and `String` extensions are done. With these rules, engine V does not accept 103 of the 115872 checks of `init`, and the default engine checks these declarations again. Before the K rule, structure eta and the `String` rules, engine V did not accept 1301 checks.
 
 ## 19.8 Equality
 
@@ -122,8 +126,9 @@ The type of a value (for proof irrelevance, structure eta and the unit-like rule
 2. The cache of the session has the pair (smaller handle, larger handle) with the result true or false. A pair under a local is valid in each context, because the locals are canonical (19.9).
 3. Both sides get `whnf_core`. Two sorts compare their levels. Two pi types or two lambdas compare the domains, and then the closures under the canonical local of (depth, domain).
 4. Proof irrelevance: if the type of `a` is a proposition, the result is the equality of the types.
-5. Lazy delta: the side with the larger definitional height unfolds first, as in engine R. Two applications of the same constant first compare the levels and the arguments with a probe. The probe compares the arguments from the last to the first, with a budget of steps. If the probe finds that the arguments are equal, the result is true. If the budget is used, the unfold goes on.
-6. Eta, structure eta, the unit-like rule and the `Nat` and `String` literal rules are as in engine R.
+5. Lazy delta: the side with the larger definitional height unfolds first, as in engine R. Before each unfold, the `Nat` extension is tried on each side, as in `lazy_delta_reduction` of engine R. If it gives a result, the equality of that result and the other side is the result. Without this step, `Nat.add` on two literals unfolds to `Nat.rec`, and iota makes a chain of `Nat.succ` as long as the literal.
+6. Two applications of the same regular definition (not a `Nat` operation) do not compare their arguments before the unfold. Both sides unfold first, as in row O12 of spec 05.7.3. If the unfoldings are not equal, the arguments are compared, and lazy delta goes on with the unfoldings. On the Arena test `perf/short-circuit-and`, `false && a` and `false && b` both unfold to `false`, and the open terms `a` and `b` are not compared. This rule decreases the time of engine V on this test from 65.5 G to 0.94 G instructions.
+7. Eta, structure eta, the unit-like rule and the `Nat` and `String` literal rules are as in engine R.
 
 Engine V does not reject a declaration. If the value check of engine V does not give true, engine R checks the declaration again, as it does after engine F today (`f_check_value`). So a gap or a bug in the completeness of engine V costs time, but it does not change a verdict. A bug in the soundness of engine V can change a verdict, so the tests of 19.12 run engine R after each accept of engine V.
 

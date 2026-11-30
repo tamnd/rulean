@@ -700,6 +700,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         if c.value().is_some() && self.st.level_list_items(ls).len() == c.lparams.len() {
             s
         } else {
+            self.note_lazy(s);
             0
         }
     }

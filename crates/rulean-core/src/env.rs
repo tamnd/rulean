@@ -4,6 +4,7 @@
 
 use alloc::vec::Vec;
 use rulean_format::{Hints, QuotKind, Safety};
+use rulean_store::ids::LAZY;
 use rulean_store::{ExprId, NameId};
 
 /// The data of an inductive type (`inductive_val`).
@@ -93,13 +94,18 @@ impl ConstInfo {
         }
     }
 
-    /// The value of a definition or a theorem (`has_value` and `get_value`). Other constants have no value for reduction.
+    /// The value of a definition or a theorem (`has_value` and `get_value`). Other constants have no value for reduction. A theorem whose value the parse did not read (`LAZY`, spec perf/20.5) gives `None`, and the caller notes it with `Checker::note_lazy`.
     pub fn value(&self) -> Option<ExprId> {
         match self.kind {
             ConstKind::Defn { value, .. } => Some(value),
-            ConstKind::Thm { value } => Some(value),
+            ConstKind::Thm { value } if value != LAZY => Some(value),
             _ => None,
         }
+    }
+
+    /// True for a theorem whose value the parse did not read.
+    pub fn is_lazy(&self) -> bool {
+        matches!(self.kind, ConstKind::Thm { value } if value == LAZY)
     }
 
     /// The reducibility hint (`get_hints`). A constant that is not a definition is opaque.
@@ -450,6 +456,18 @@ impl Env {
     /// True if the environment has a constant with the name.
     pub fn contains(&mut self, n: NameId) -> bool {
         self.find(n) != 0
+    }
+
+    /// Gives the value `v` to the theorem of the slot `s`, whose value the parse did not read. The value must be in the frozen tier. Another constant does not change.
+    pub fn set_thm_value(&mut self, s: u32, v: ExprId) {
+        let c = if s > SIDE {
+            &mut self.side[(s - SIDE - 1) as usize]
+        } else {
+            &mut self.consts[(s - 1) as usize]
+        };
+        if c.is_lazy() {
+            c.kind = ConstKind::Thm { value: v };
+        }
     }
 
     /// The constant of a slot that `find` returned. The slot must not be 0.

@@ -13,6 +13,7 @@ mod olean;
 mod pack;
 mod report;
 mod stats;
+mod tier;
 
 use exit::Code;
 
@@ -42,6 +43,9 @@ commands:
                     (on by default)
                     --session-copies <percent>: the largest number of nodes
                     that the session copies, as a percent of the parse (25)
+                    --theorem-tier on|off|auto: skip the private lines of a
+                    theorem value in the parse and read them again for its
+                    check (auto: on for a file of 1 GiB or more)
   diff <INPUT> --against <CMD>
                     check an export with rulean and with the command CMD, and
                     compare the verdicts (exit 0 if they are the same, 1 if not)

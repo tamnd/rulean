@@ -108,6 +108,18 @@
         "frozen_growth": { "type": "object", "description": "The frozen nodes that the checks add, for each kind of declaration. Only a sequential run gives values, and a run with --threads gives 0 (spec perf/20).", "properties": { "axiom": { "type": "integer", "minimum": 0 }, "defn": { "type": "integer", "minimum": 0 }, "thm": { "type": "integer", "minimum": 0 }, "opaque": { "type": "integer", "minimum": 0 }, "quot": { "type": "integer", "minimum": 0 }, "induct": { "type": "integer", "minimum": 0 }, "mutual": { "type": "integer", "minimum": 0 } } }
       }
     },
+    "theorem_tier": {
+      "type": ["object", "null"],
+      "description": "The theorem tier: the parse skips the lines that only the value of one theorem reaches, and the check reads them again from the file (spec perf/20.5). Null if the run did not use it.",
+      "properties": {
+        "skipped": { "type": "integer", "minimum": 0, "description": "The expression lines that the parse skipped." },
+        "theorems": { "type": "integer", "minimum": 0, "description": "The theorems whose value the parse skipped." },
+        "reads": { "type": "integer", "minimum": 0, "description": "The reads of a theorem value for the check of the theorem." },
+        "loads": { "type": "integer", "minimum": 0, "description": "The reads of a theorem value into the frozen tier, because a later check unfolds the theorem." },
+        "retries": { "type": "integer", "minimum": 0, "description": "The checks of a declaration again after a load." },
+        "mark_ms": { "type": "integer", "minimum": 0, "description": "The time of the first pass over the file, in milliseconds." }
+      }
+    },
     "slowest": {
       "type": "array",
       "description": "The slowest declarations of a sequential run, the slowest first, at most 10. The list is empty with `--threads` above 1. The times are wall times, so they change from run to run.",

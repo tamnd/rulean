@@ -974,6 +974,21 @@ fn engine_v_memory_counts_in_the_budget() {
 }
 
 #[test]
+fn engine_v_counts_the_work_of_a_check() {
+    // Each accepted check records its work count, and the count is below the bound of one check.
+    let mut t = T::new();
+    let (nat, zero) = t.nat();
+    t.c.v_on = true;
+    assert_eq!(add_many(&mut t, nat, zero, 10), None);
+    let st = &t.c.vs.stats;
+    assert!(st.accepted > 0);
+    assert!(st.work_hi > 0);
+    assert!(st.work_hi <= st.work());
+    assert!(st.work_hi <= rulean_core::veval::V_WORK);
+    assert_eq!(st.fuel_stops, 0);
+}
+
+#[test]
 fn heartbeat_limit_stops_the_check() {
     // The count of a declaration without a limit.
     let mut t = T::new();

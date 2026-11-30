@@ -17,6 +17,9 @@ use crate::{expr, level};
 /// The largest number of lazy delta steps of one `v_eq` call.
 const DELTA_STEPS: u32 = 10_000;
 
+/// The work count that one compare of the arguments before an unfold can use (`v_try_struct`).
+const TRY_WORK: u64 = 1 << 14;
+
 /// The steps of the offset view of one value (row O11 of spec 05.7.3), as `OFFSET_STEPS` of engine F.
 const OFFSET_STEPS: u32 = 16;
 
@@ -50,6 +53,9 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             self.v_stop();
             return false;
         }
+        if self.v_spent() {
+            return false;
+        }
         self.vs.stats.eqs += 1;
         self.vs.depth += 1;
         self.vs.rdepth += 1;
@@ -72,7 +78,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             return false;
         }
         // Two applications of the same head compare their arguments before lazy delta, as in the official algorithm.
-        if x == y || self.v_eq_struct(x, y, d) {
+        if x == y || self.v_try_struct(x, y, d) {
             return true;
         }
         // Proof irrelevance, before lazy delta as in engine R, so that two proofs of the same proposition do not unfold. A value that is not a proof by the form of its declared type skips the two type computations.
@@ -147,7 +153,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
                         y = self.v_delta(y, nat);
                     }
                 }
-                if !self.vs.bad && (x == y || self.v_eq_struct(x, y, d)) {
+                if !self.vs.bad && (x == y || self.v_try_struct(x, y, d)) {
                     found = true;
                     done = true;
                 }
@@ -603,6 +609,31 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         }
         let tb = self.v_type(b, d);
         !self.vs.bad && self.v_eq(w, tb, d)
+    }
+
+    /// `v_eq_struct` before an unfold, with a work count of at most `TRY_WORK`. If a side can unfold, this compare is a guess: if it fails, the unfold finds the equality. So a stop of engine V on this bound gives false, and the check goes on. The work of the compare counts in the work of the check, so each check still ends. Without this bound, the compare of `eqA 600 x y` and `Nat.beq x y` in `false && _` on the Arena test `perf/short-circuit-and` uses the full budget, and engine V declines.
+    fn v_try_struct(&mut self, a: VId, b: VId, d: u32) -> bool {
+        let end = self.vs.work_end;
+        let cap = self.vs.stats.work() + TRY_WORK;
+        if cap < end {
+            self.vs.work_end = cap;
+        }
+        let depth = self.vs.depth;
+        let rdepth = self.vs.rdepth;
+        let n = self.vs.stk.len();
+        let r = self.v_eq_struct(a, b, d);
+        let hit = self.vs.work_end != end && self.vs.stats.work() > self.vs.work_end;
+        self.vs.work_end = end;
+        if self.vs.bad && hit {
+            // A memo entry is written only when no stop happened before it, so the memos stay valid.
+            self.vs.bad = false;
+            self.vs.depth = depth;
+            self.vs.rdepth = rdepth;
+            self.vs.stk.truncate(n);
+            self.vs.stats.try_stops += 1;
+            return false;
+        }
+        r && !self.vs.bad
     }
 
     /// The compare of the structure of two values in weak head normal form without delta.

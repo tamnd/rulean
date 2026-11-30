@@ -10,7 +10,7 @@ use rulean_store::{Base, ExprId};
 
 use crate::source::Source;
 use crate::tc::Checker;
-use crate::veval::{V_FUEL, VState};
+use crate::veval::{V_FUEL, V_WORK, VState};
 use crate::vvalue::{VEnv, VNode, VSub};
 
 /// The live size of the arena of engine V above which the next declaration resets it. The memo arrays have a fixed largest size, so they do not count.
@@ -56,6 +56,9 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         self.vs.depth = 0;
         self.vs.rdepth = 0;
         self.vs.fuel = V_FUEL;
+        self.vs.work_start = self.vs.stats.work();
+        self.vs.check_end = self.vs.work_start + V_WORK;
+        self.vs.work_end = self.vs.check_end;
         self.vs.stk.truncate(0);
         true
     }
@@ -65,6 +68,10 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         let ok = ok && !self.vs.bad;
         if ok {
             self.vs.stats.accepted += 1;
+            let w = self.vs.stats.work() - self.vs.work_start;
+            if w > self.vs.stats.work_hi {
+                self.vs.stats.work_hi = w;
+            }
         } else {
             self.vs.stats.declined += 1;
         }

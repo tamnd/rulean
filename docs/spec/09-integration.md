@@ -38,8 +38,8 @@ Main options:
 | `--axioms <list>` | any | reject if a theorem uses an axiom outside the list; `std` means {propext, Quot.sound, Classical.choice} |
 | `--limits official\|default` | default | 05.11 |
 | `--max-memory <size>\|none`, `--timeout <time>` | 05.11 | resource limits: a size such as `8G`, and a time such as `90s` or `2h` (05.11.1) |
-| `--engine F\|R` | F | engine R only, for debugging (05.5) |
-| `--engine V` | off | engine V tries each check first, and the other engine checks each declaration that engine V declines (perf/19) |
+| `--engine F\|R` | V, then F | `F` gives engine F with engine F inference only, and `R` gives engine R only, for debugging (05.5) |
+| `--engine V` | on | engine V tries each check first, and the other engine checks each declaration that engine V declines (perf/19). With no `--engine`, engine V is on and engine F for conversion only checks the declarations that engine V declines (perf/19.13) |
 | `--confirm default\|all` | default | the confirm set (05.1) |
 | `--session on\|off` | on | keep the session caches across declarations (08.4); `off` clears all caches at each declaration, as the official kernel does |
 | `--rules official\|con-leche` | official | 05.12, D4 |

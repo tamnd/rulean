@@ -42,7 +42,7 @@ pub struct Options {
     pub engine_r: bool,
     /// `--engine` was given.
     pub engine_set: bool,
-    /// `--engine V`: engine V tries each check first, and the default engine checks each declaration that engine V does not accept (spec perf/19).
+    /// `--engine V` was given. Engine V is on by default, and `--engine F` or `--engine R` alone turns it off (see `v_of`).
     pub engine_v: bool,
     /// `--confirm all`.
     pub confirm_all: bool,
@@ -440,7 +440,7 @@ pub(crate) fn check_export(
     c.trust_primitives = o.trust_primitives;
     c.engine = engine_of(o);
     c.f_infer_on = f_infer_of(o);
-    c.v_on = o.engine_v;
+    c.v_on = v_of(o);
     c.confirm_all = o.confirm_all;
     c.sess.on = !o.no_session;
     let percent = o.session_copies.unwrap_or(SESSION_COPIES);
@@ -552,7 +552,7 @@ fn check_sequential(
     }
     rep.f_stats = c.f_stats;
     rep.v_stats = c.vs.stats;
-    rep.steps = c.steps;
+    rep.steps = c.steps + c.vs.stats.work();
     rep.interns = c.st.interns();
     rep.probes = c.st.probe_stats();
     rep.s_stats = c.sess.stats;
@@ -802,7 +802,7 @@ fn check_parallel(o: &Options, c: &mut Checker, ds: &[Decl], rep: &mut Report) {
     t.finish(rep);
     rep.f_stats = out.f_stats;
     rep.v_stats = out.v_stats;
-    rep.steps = c.steps + out.steps;
+    rep.steps = c.steps + out.steps + out.v_stats.work();
     rep.interns = c.st.interns() + out.interns;
     let (a, b) = (c.st.probe_stats(), out.probes);
     rep.probes = rulean_store::ProbeStats {
@@ -863,13 +863,18 @@ pub(crate) fn done(o: &Options, mut rep: Report, start: Instant) -> Run {
     }
 }
 
-/// The engine of the run. Engine F is the default (spec 09.2). The Arena runs with `--confirm all` show no difference, and the default mode uses about as many instructions as engine R on Init and on Std (spec perf/11.28). `--engine R` gives engine R only.
+/// The engine that checks a declaration that engine V does not accept (see `v_of`). Engine F is the default (spec 09.2). The Arena runs with `--confirm all` show no difference, and the default mode uses about as many instructions as engine R on Init and on Std (spec perf/11.28). `--engine R` gives engine R only.
 pub(crate) fn engine_of(o: &Options) -> Engine {
     if o.engine_set && o.engine_r {
         Engine::R
     } else {
         Engine::F
     }
+}
+
+/// True if engine V tries each check first (spec perf/19). Engine V is the default (spec perf/19.13): with no `--engine`, engine V tries each check, and engine F for conversion only checks each declaration that engine V declines. `--engine F` or `--engine R` alone gives that engine only. `--engine V` with `--engine F` or `--engine R` gives engine V first and that engine for the declarations that engine V declines.
+pub(crate) fn v_of(o: &Options) -> bool {
+    o.engine_v || !o.engine_set
 }
 
 /// True if engine F inference runs (row O6 of spec 05.7.3). Row O6 has no lemma, so it runs only with `--engine F`, and the default engine uses engine F for conversion only (spec perf/11.28).
@@ -1440,18 +1445,22 @@ mod tests {
         assert!(o.confirm_all);
         let o = options(&strs(&["x", "--engine=R"])).expect("valid");
         assert_eq!(engine_of(&o), Engine::R);
+        assert!(!v_of(&o));
         let o = options(&strs(&["x"])).expect("valid");
         assert_eq!(engine_of(&o), Engine::F);
         assert!(!f_infer_of(&o));
+        assert!(v_of(&o));
         let o = options(&strs(&["x", "--engine", "F"])).expect("valid");
         assert!(f_infer_of(&o));
+        assert!(!v_of(&o));
         assert!(options(&strs(&["x", "--engine", "G"])).is_err());
         // Engine V does not change the engine that checks a declaration that engine V declines.
         let o = options(&strs(&["x", "--engine", "V"])).expect("valid");
-        assert!(o.engine_v);
+        assert!(o.engine_v && v_of(&o));
         assert_eq!(engine_of(&o), Engine::F);
+        assert!(!f_infer_of(&o));
         let o = options(&strs(&["x", "--engine", "V", "--engine", "R"])).expect("valid");
-        assert!(o.engine_v);
+        assert!(o.engine_v && v_of(&o));
         assert_eq!(engine_of(&o), Engine::R);
         assert!(options(&strs(&["x", "--confirm", "some"])).is_err());
         assert!(

@@ -59,7 +59,7 @@ pub struct SessionStats {
     pub drops: u64,
     /// The entries that a CLOCK step removed.
     pub evictions: u64,
-    /// The scratch nodes that promotion copied into the frozen tier.
+    /// The scratch nodes that promotion copied into the frozen tier, with and without free variables.
     pub promoted: u64,
 }
 
@@ -106,6 +106,8 @@ pub struct Session {
     pub(crate) pending: Vec<(u8, Raw, Raw, Raw)>,
     /// The counts.
     pub stats: SessionStats,
+    /// The largest number of scratch nodes that the session copies into the frozen tier in the run. The frozen tier only grows, and the CLOCK step removes an entry but not the nodes that its copy made. Without a limit, the copies of the session grow with the number of declarations. On Mathlib, they were 189 M nodes, and the parse of the export gave 107 M nodes. When the limit is reached, the session keeps only the entries that need no copy.
+    pub copy_cap: u64,
 }
 
 impl Default for Session {
@@ -141,6 +143,7 @@ impl Session {
             hand: 0,
             pending: Vec::new(),
             stats: SessionStats::default(),
+            copy_cap: u64::MAX,
         }
     }
 
@@ -149,6 +152,7 @@ impl Session {
         let mut s = Session::new(0);
         s.max_slots = self.max_slots;
         s.on = self.on;
+        s.copy_cap = self.copy_cap;
         s
     }
 
@@ -375,8 +379,10 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         }
         let pending = core::mem::take(&mut self.sess.pending);
         let stamp = self.sess_cut();
-        let mut budget = self.st.scratch_total() / 10;
-        let mut lbudget = self.st.scratch_total() / LOCAL_SHARE;
+        let room = usize::try_from(self.sess.copy_cap.saturating_sub(self.sess.stats.promoted))
+            .unwrap_or(usize::MAX);
+        let mut budget = (self.st.scratch_total() / 10).min(room);
+        let mut lbudget = (self.st.scratch_total() / LOCAL_SHARE).min(room);
         let mut map = self.take_pmap();
         let saved = self.st.uses_scratch();
         self.st.set_scratch(false);
@@ -595,9 +601,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         if self.st.is_full() || r.tier() != Tier::Frozen {
             return false;
         }
-        if !fvars {
-            self.sess.stats.promoted += 1;
-        }
+        self.sess.stats.promoted += 1;
         map.put(x.0, 0, r.0);
         true
     }

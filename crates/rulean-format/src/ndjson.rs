@@ -4,7 +4,7 @@
 
 use alloc::vec::Vec;
 use rulean_nat::Nat;
-use rulean_store::ids::{low, raw};
+use rulean_store::ids::{LAZY, low, raw};
 use rulean_store::{BinderInfo, ExprId, LevelId, LevelListId, NameId, Raw, Store};
 
 use crate::decl::{
@@ -31,6 +31,94 @@ pub const MAX_NAT_BITS: u64 = 1 << 30;
 
 /// The value of an undefined slot of an index table.
 const UNDEF: Raw = Raw::MAX;
+
+/// The value of the key `ie` of the outer object of the line `b`: the index of an expression line. `None` if the outer object has no such key with an integer value.
+pub fn expr_index(b: &[u8]) -> Option<u64> {
+    // The keys of an export line are in order, so the key "ie" is first or last in most lines.
+    match index_at_edge(b) {
+        Some(v) => Some(v),
+        None => index_scan(b),
+    }
+}
+
+/// The value of the key "ie" if the line starts with `{"ie":` or ends with `,"ie":N}`, else `None`. The last `}` of a line closes the top object, so a key just before it is at depth 1.
+fn index_at_edge(b: &[u8]) -> Option<u64> {
+    let head: &[u8] = b"{\"ie\":";
+    let tail: &[u8] = b",\"ie\":";
+    if b.len() > head.len() && &b[..head.len()] == head {
+        let mut i = head.len();
+        let mut v: u64 = 0;
+        while i < b.len() && b[i].is_ascii_digit() && v <= MAX_TABLE_INDEX {
+            v = v * 10 + (b[i] - b'0') as u64;
+            i += 1;
+        }
+        let ok =
+            i > head.len() && v <= MAX_TABLE_INDEX && i < b.len() && (b[i] == b',' || b[i] == b'}');
+        return if ok { Some(v) } else { None };
+    }
+    if b.is_empty() || b[b.len() - 1] != b'}' {
+        return None;
+    }
+    let e = b.len() - 1;
+    let mut i = e;
+    while i > 0 && e - i <= 10 && b[i - 1].is_ascii_digit() {
+        i -= 1;
+    }
+    if i == e || e - i > 10 || i < tail.len() || &b[i - tail.len()..i] != tail {
+        return None;
+    }
+    let mut v: u64 = 0;
+    let mut k = i;
+    while k < e {
+        v = v * 10 + (b[k] - b'0') as u64;
+        k += 1;
+    }
+    if v <= MAX_TABLE_INDEX { Some(v) } else { None }
+}
+
+/// `expr_index` with a scan of the line from the start.
+fn index_scan(b: &[u8]) -> Option<u64> {
+    let mut depth: u32 = 0;
+    let mut i = 0;
+    let mut found: Option<u64> = None;
+    let mut done = false;
+    while !done && i < b.len() {
+        let c = b[i];
+        if c == b'"' {
+            let s = i + 1;
+            let mut j = s;
+            while j < b.len() && b[j] != b'"' {
+                if b[j] == b'\\' {
+                    j += 1;
+                }
+                j += 1;
+            }
+            let key = depth == 1 && j == s + 2 && j < b.len() && b[s] == b'i' && b[s + 1] == b'e';
+            i = skip_ws(b, j + 1);
+            if key && i < b.len() && b[i] == b':' {
+                i = skip_ws(b, i + 1);
+                let d0 = i;
+                let mut v: u64 = 0;
+                while i < b.len() && b[i].is_ascii_digit() && v <= MAX_TABLE_INDEX {
+                    v = v * 10 + (b[i] - b'0') as u64;
+                    i += 1;
+                }
+                if i > d0 && v <= MAX_TABLE_INDEX {
+                    found = Some(v);
+                }
+                done = true;
+            }
+        } else {
+            if c == b'{' || c == b'[' {
+                depth += 1;
+            } else if (c == b'}' || c == b']') && depth > 0 {
+                depth -= 1;
+            }
+            i += 1;
+        }
+    }
+    found
+}
 
 /// A table from the indices of one record kind to store handles.
 #[derive(Debug)]
@@ -147,6 +235,64 @@ impl Parser {
                 kind,
             }),
             None => Ok(d),
+        }
+    }
+
+    /// Reads an expression line of the value of one theorem without a node (spec perf/20.5). The index of the line gets `LAZY`, and only the value of a theorem can refer to it. `reload_line` reads the line later.
+    pub fn skip_line(&mut self, store: &mut Store, b: &[u8]) -> Result<(), Error> {
+        self.line += 1;
+        self.scan.fault = None;
+        match expr_index(b) {
+            Some(k) => self.define(store, Record::Expr, k, LAZY.0),
+            None => self.fail(ErrorKind::BadJson),
+        }
+        match self.scan.fault {
+            Some(kind) => Err(Error {
+                line: self.line,
+                kind,
+            }),
+            None => Ok(()),
+        }
+    }
+
+    /// Reads again an expression line that `skip_line` read, into the current tier of the store. The index of the line gets the new node. The line count does not change. An error has line 0.
+    pub fn reload_line(&mut self, store: &mut Store, b: &[u8]) -> Result<(), Error> {
+        let k = match expr_index(b) {
+            Some(k) => k,
+            None => MAX_TABLE_INDEX + 1,
+        };
+        let line = self.line;
+        // The line is not the meta line.
+        self.line = 2;
+        let r = if k < self.exprs.slots.len() as u64 {
+            self.exprs.slots[k as usize] = UNDEF;
+            match self.line(store, b) {
+                Ok(_) => Ok(()),
+                Err(e) => Err(e),
+            }
+        } else {
+            Err(Error {
+                line: 0,
+                kind: ErrorKind::UndefinedIndex,
+            })
+        };
+        self.line = line;
+        match r {
+            Ok(()) => Ok(()),
+            Err(e) => Err(Error {
+                line: 0,
+                kind: e.kind,
+            }),
+        }
+    }
+
+    /// The node of the expression index `k`, or `None` if the index has no node.
+    pub fn expr_handle(&self, k: u64) -> Option<ExprId> {
+        let v = self.exprs.get(k);
+        if v == UNDEF || v == LAZY.0 {
+            None
+        } else {
+            Some(ExprId(v))
         }
     }
 
@@ -318,7 +464,7 @@ impl Parser {
 
     fn expr_ref(&mut self, k: u64) -> ExprId {
         let v = self.exprs.get(k);
-        if v == UNDEF {
+        if v == UNDEF || v == LAZY.0 {
             self.fail(ErrorKind::UndefinedIndex);
             ExprId(0)
         } else {
@@ -347,6 +493,18 @@ impl Parser {
     fn expr_at(&mut self, b: &[u8], o: &Obj, k: usize) -> ExprId {
         let v = self.uint(b, o, k);
         if self.ok() {
+            self.expr_ref(v)
+        } else {
+            ExprId(0)
+        }
+    }
+
+    /// `expr_at` for the value of a theorem. If the parse skipped the line of the value (`skip_line`), the result is `LAZY`.
+    fn value_at(&mut self, b: &[u8], o: &Obj, k: usize) -> ExprId {
+        let v = self.uint(b, o, k);
+        if self.ok() && self.exprs.get(v) == LAZY.0 {
+            LAZY
+        } else if self.ok() {
             self.expr_ref(v)
         } else {
             ExprId(0)
@@ -721,7 +879,7 @@ impl Parser {
                 name: self.name_at(b, &a, keys::NAME),
                 lparams: self.names_at(b, &a, keys::LEVEL_PARAMS),
                 ty: self.expr_at(b, &a, keys::TYPE),
-                value: self.expr_at(b, &a, keys::VALUE),
+                value: self.value_at(b, &a, keys::VALUE),
                 all: self.names_at(b, &a, keys::ALL),
             })
         } else {
@@ -1046,6 +1204,19 @@ impl Stream {
         }
     }
 
+    /// Reads one line with `Parser::skip_line`. The line must be an expression line of the value of one theorem.
+    pub fn skip(&mut self, store: &mut Store, b: &[u8]) {
+        if !self.failed {
+            match self.p.skip_line(store, b) {
+                Ok(()) => {}
+                Err(e) => {
+                    self.failed = true;
+                    self.err = e;
+                }
+            }
+        }
+    }
+
     /// Stops the parse with the error `StoreFull` at the next line. The caller uses this when a line does not fit in the memory budget. After an earlier error, this does nothing.
     pub fn full(&mut self) {
         if !self.failed {
@@ -1059,6 +1230,12 @@ impl Stream {
 
     /// Ends the parse. `tail` is true if the input has bytes after its last newline, which is a truncated line.
     pub fn end(self, tail: bool) -> Result<Export, Error> {
+        let (r, _) = self.end_keep(tail);
+        r
+    }
+
+    /// `end`, and the parser, whose index tables `reload_line` needs.
+    pub fn end_keep(self, tail: bool) -> (Result<Export, Error>, Parser) {
         let mut failed = self.failed;
         let mut err = self.err;
         if !failed && tail {
@@ -1075,14 +1252,20 @@ impl Stream {
                 kind: ErrorKind::NoMeta,
             };
         }
+        let mut p = self.p;
         if failed {
-            Err(err)
+            (Err(err), p)
         } else {
-            Ok(Export {
-                decls: self.decls,
-                lean_version: self.p.lean_version,
-                format_version: self.p.format_version,
-            })
+            let lean_version = core::mem::take(&mut p.lean_version);
+            let format_version = core::mem::take(&mut p.format_version);
+            (
+                Ok(Export {
+                    decls: self.decls,
+                    lean_version,
+                    format_version,
+                }),
+                p,
+            )
         }
     }
 }

@@ -4,6 +4,7 @@
 
 use alloc::vec::Vec;
 use rulean_format::{Axiom, Decl, Defn, Opaque, Quot, QuotKind, Safety, Thm};
+use rulean_store::ids::LAZY;
 use rulean_store::{Base, BinderInfo, ExprId, LevelId, NameId, Tier};
 
 use crate::env::{ConstInfo, ConstKind};
@@ -170,7 +171,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             ConstKind::Opaque { value } => *value,
             _ => ty,
         };
-        if ty.tier() == Tier::Scratch || value.tier() == Tier::Scratch {
+        if ty.tier() == Tier::Scratch || (value.tier() == Tier::Scratch && value != LAZY) {
             self.fail(ErrorKind::Unsupported, ty);
             return;
         }
@@ -259,12 +260,18 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         if self.bad() {
             return self.fault();
         }
+        // A value in the scratch tier was read again from the export for this check (spec perf/20.5). The environment keeps `LAZY` for it, and a later unfold reads it again.
+        let value = if d.value.tier() == Tier::Scratch {
+            LAZY
+        } else {
+            d.value
+        };
         self.add_const(
             d.name,
             d.lparams.clone(),
             d.ty,
             Safety::Safe,
-            ConstKind::Thm { value: d.value },
+            ConstKind::Thm { value },
         );
         None
     }
@@ -595,6 +602,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
     /// The terms that the check of an axiom, a definition, a theorem, an opaque constant or a mutual block makes go to the scratch tier of the store, and the call removes them at the end (spec 04.8). These constants keep only input terms in the environment, so no scratch handle stays. An inductive or a quotient declaration adds terms that the checker makes, such as the recursor rules, so it uses the frozen tier. If the fault is at a scratch term, `Fault::at` is the dummy term after the call. With `kernel_api`, the call first copies the terms of the fault and the local context into the frozen tier, so the caller can give them to Lean (spec 09.6.4).
     pub fn add_decl(&mut self, d: &Decl) -> Option<Fault> {
         self.sess_start();
+        self.lazy_need.truncate(0);
         self.heartbeats = 0;
         self.rec_depth = 0;
         let r0 = match d {
@@ -626,6 +634,10 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             self.check_pins();
         }
         if r.is_none() && self.st.uses_scratch() {
+            // A check that needed the value of a theorem in the theorem tier saw that theorem as a constant with no value, so a `whnf` entry of it can stop before the real normal form. The session does not keep the entries of that check (spec perf/20.5).
+            if !self.lazy_need.is_empty() {
+                self.sess.pending.truncate(0);
+            }
             // Only an axiom, a definition, a theorem, an opaque constant or a mutual block checks in the scratch tier. The other declarations add temporary constants, so their entries are not kept.
             self.sess_commit();
         }

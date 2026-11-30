@@ -18,12 +18,13 @@ use rulean_core::source::NoSource;
 use rulean_core::tc::{Checker, ErrorKind as CheckError};
 use rulean_format::{Decl, ErrorKind, Stream, rlb};
 use rulean_io::sha::Sha256;
-use rulean_store::ids::KIND_COUNT;
+use rulean_store::ids::{KIND_COUNT, LAZY};
 use rulean_store::{Base, Expr, Kind, ProbeStats, Raw, Side, Store};
 
 use crate::exit::Code;
 use crate::limits::{self, Limited};
 use crate::report::{self, MemoryReport, Report, SLOWEST};
+use crate::tier;
 
 /// The stack size of the checker thread. Engine R recurses on the depth of the terms, so the default stack of 2 MiB is too small for real exports.
 pub(crate) const STACK_BYTES: usize = 1 << 30;
@@ -49,6 +50,8 @@ pub struct Options {
     pub no_session: bool,
     /// `--session-copies PERCENT`: the largest number of nodes that the session copies into the frozen tier, as a percent of the nodes of the parse. `None` gives `SESSION_COPIES`.
     pub session_copies: Option<u64>,
+    /// `--theorem-tier on|off|auto`: the parse skips the lines that only the value of one theorem reaches, and the check reads them again for the check of the theorem (spec perf/20.5). `None` is `auto`: on for a file of at least `TIER_MIN_BYTES`.
+    pub theorem_tier: Option<bool>,
     /// The axioms that a theorem can use, from `--axioms`. None is `any`: each axiom is allowed.
     pub axioms: Option<Vec<String>>,
     /// `--threads N`: the number of workers of the check stage (spec 08.3). 0 and 1 give the sequential check.
@@ -153,6 +156,13 @@ pub fn parse(args: &[String], olean: bool) -> Result<Options, String> {
                 "off" => o.no_session = true,
                 v => return Err(format!("unknown session mode `{v}`")),
             }
+        } else if is_option(a, "--theorem-tier") {
+            match value("--theorem-tier", a, &mut it)?.as_str() {
+                "on" => o.theorem_tier = Some(true),
+                "off" => o.theorem_tier = Some(false),
+                "auto" => o.theorem_tier = None,
+                v => return Err(format!("unknown theorem tier mode `{v}`")),
+            }
         } else if is_option(a, "--session-copies") {
             let v = value("--session-copies", a, &mut it)?;
             o.session_copies = match v.parse::<u64>() {
@@ -232,6 +242,17 @@ pub fn run(args: &[String]) -> Code {
     finish(&r)
 }
 
+/// The smallest file for the theorem tier in the mode `auto`. The first pass and the second read of the theorem values cost about 20% more instructions on the export of Init, and a small export fits in memory without the tier.
+pub const TIER_MIN_BYTES: u64 = 1 << 30;
+
+/// True if the theorem tier is on for the regular file `f`.
+fn tier_on(o: &Options, f: &std::path::Path) -> bool {
+    match o.theorem_tier {
+        Some(on) => on,
+        None => std::fs::metadata(f).is_ok_and(|m| m.len() >= TIER_MIN_BYTES),
+    }
+}
+
 /// Checks the input of the options on the checker thread. An error gives the exit code, after a message on standard error.
 pub fn check_options(o: Options) -> Result<Run, Code> {
     let path = o.input.clone().unwrap_or_default();
@@ -245,11 +266,20 @@ pub fn check_options(o: Options) -> Result<Run, Code> {
     let source = input.source;
     let reader = input.reader;
     let hint = expr_hint(&source);
+    // The theorem tier reads the file again, so it needs a regular file. The parallel check does not use it.
+    let tier = match &source {
+        rulean_io::Source::File(f) if o.threads <= 1 && tier_on(&o, f) => {
+            Some(f.to_string_lossy().into_owned())
+        }
+        _ => None,
+    };
     let timeout = o.timeout;
     let report_file = o.report.clone();
     let json = o.json;
     let start = Instant::now();
-    match limits::run_limited(timeout, move || check_reader(&o, reader, hint)) {
+    match limits::run_limited(timeout, move || {
+        check_reader(&o, reader, hint, tier.as_deref())
+    }) {
         Limited::Done(Ok(mut r)) => {
             confirm_input(&source, &mut r.report);
             Ok(r)
@@ -332,13 +362,27 @@ pub struct Run {
     pub json: bool,
 }
 
-/// Checks an export that `input` gives. The parse reads one line at a time, so the input is not in memory as a whole. This runs on the checker thread. `hint` is an estimate of the count of the expression nodes (see `expr_hint`), or 0.
-pub fn check_reader<R: BufRead>(o: &Options, input: R, hint: usize) -> std::io::Result<Run> {
+/// Checks an export that `input` gives. The parse reads one line at a time, so the input is not in memory as a whole. This runs on the checker thread. `hint` is an estimate of the count of the expression nodes (see `expr_hint`), or 0. `tier` is the path of the input file for the theorem tier, or `None` for no theorem tier.
+pub fn check_reader<R: BufRead>(
+    o: &Options,
+    input: R,
+    hint: usize,
+    tier: Option<&str>,
+) -> std::io::Result<Run> {
     let start = Instant::now();
     let mut store = Store::new();
     store.set_max_bytes(o.memory_budget());
+    // An error of the first pass only stops the theorem tier.
+    let plan = tier.and_then(|p| tier::mark(p).ok().flatten());
+    let hint = match &plan {
+        Some(p) if p.exprs > 0 => {
+            let keep = p.exprs.saturating_sub(p.skipped);
+            usize::try_from(hint as u128 * u128::from(keep) / u128::from(p.exprs)).unwrap_or(hint)
+        }
+        _ => hint,
+    };
     store.reserve_exprs(hint);
-    let (parsed, digest) = read_export(&mut store, input)?;
+    let (parsed, digest, parser) = read_export_with(&mut store, input, plan.as_ref())?;
     let mut rep = Report {
         input_path: o.input.clone().unwrap_or_default(),
         sha256: hex(&digest),
@@ -355,7 +399,11 @@ pub fn check_reader<R: BufRead>(o: &Options, input: R, hint: usize) -> std::io::
             return Ok(done(o, rep, start));
         }
     };
-    Ok(check_export(o, store, export, rep, start))
+    let lazy = match (tier, plan, parser) {
+        (Some(path), Some(p), Some(q)) if p.lazy > 0 => Some(tier::Lazy::new(path, p, q)?),
+        _ => None,
+    };
+    Ok(check_export(o, store, export, rep, start, lazy))
 }
 
 /// Checks the declarations of a decoded export. `rep` has the input path and the digest. This runs on the checker thread.
@@ -365,6 +413,7 @@ pub(crate) fn check_export(
     export: rulean_format::Export,
     mut rep: Report,
     start: Instant,
+    mut lazy: Option<tier::Lazy>,
 ) -> Run {
     rep.lean_version = String::from_utf8_lossy(&export.lean_version).into_owned();
     rep.format_version = String::from_utf8_lossy(&export.format_version).into_owned();
@@ -390,13 +439,28 @@ pub(crate) fn check_export(
     c.confirm_all = o.confirm_all;
     c.sess.on = !o.no_session;
     let percent = o.session_copies.unwrap_or(SESSION_COPIES);
-    c.sess.copy_cap = (c.st.expr_total() as u64).saturating_mul(percent) / 100;
+    // The base of the limit is the parse without the theorem tier, so the tier does not change the limit.
+    let base = match &lazy {
+        Some(z) => z.plan.exprs,
+        None => c.st.expr_total() as u64,
+    };
+    c.sess.copy_cap = base.saturating_mul(percent) / 100;
     rep.engine = c.engine;
     rep.confirm_all = o.confirm_all;
     if o.threads > 1 {
         check_parallel(o, &mut c, &export.decls, &mut rep);
     } else {
-        check_sequential(o, &mut c, &export.decls, &mut rep);
+        check_sequential(o, &mut c, &export.decls, &mut rep, lazy.as_mut());
+    }
+    if let Some(z) = &lazy {
+        rep.tier = Some(report::TierReport {
+            skipped: z.plan.skipped,
+            theorems: z.plan.lazy,
+            reads: z.reads,
+            loads: z.loads,
+            retries: z.retries,
+            mark_ms: z.plan.ms,
+        });
     }
     rep.session = !o.no_session;
     let (parse, growth) = (rep.memory.frozen_parse, rep.memory.frozen_growth);
@@ -413,8 +477,16 @@ pub(crate) fn check_export(
 }
 
 /// Checks the declarations one after the other, and stops at the first declaration that is not accepted.
-fn check_sequential(o: &Options, c: &mut Checker, ds: &[Decl], rep: &mut Report) {
+fn check_sequential(
+    o: &Options,
+    c: &mut Checker,
+    ds: &[Decl],
+    rep: &mut Report,
+    mut lazy: Option<&mut tier::Lazy>,
+) {
     let mut t = Tally::new();
+    // The position of the next theorem among the theorems of `ds`.
+    let mut thm = 0;
     let mut times: Vec<(u64, usize)> = Vec::new();
     rep.memory.frozen_parse = c.st.expr_total();
     let mut growth = [0usize; report::GROWTH_KINDS.len()];
@@ -427,7 +499,26 @@ fn check_sequential(o: &Options, c: &mut Checker, ds: &[Decl], rep: &mut Report)
         }
         let t0 = Instant::now();
         let n0 = c.st.expr_total();
-        let fault = c.add_decl(d);
+        let k = thm;
+        if matches!(d, Decl::Thm(_)) {
+            thm += 1;
+        }
+        let mut set = None;
+        let fault = match lazy.as_deref_mut() {
+            Some(z) => match tier_add(c, d, k, z, ds, &mut t.ax, &mut set) {
+                Ok(f) => f,
+                Err(e) => {
+                    rep.code = if c.st.is_full() {
+                        Code::Resource
+                    } else {
+                        Code::Input
+                    };
+                    rep.error = Some(format!("{}: {e}", name_text(c, d.name())));
+                    break;
+                }
+            },
+            None => c.add_decl(d),
+        };
         keep_slowest(&mut times, (micros(t0), i));
         growth[growth_slot(d)] += c.st.expr_total().saturating_sub(n0);
         if fault.is_none() && c.st.is_full() {
@@ -447,7 +538,7 @@ fn check_sequential(o: &Options, c: &mut Checker, ds: &[Decl], rep: &mut Report)
             break;
         }
         rep.accepted += 1;
-        t.step(o, c, rep);
+        t.step(o, c, rep, set);
     }
     t.finish(rep);
     rep.memory.frozen_growth = growth;
@@ -463,6 +554,64 @@ fn check_sequential(o: &Options, c: &mut Checker, ds: &[Decl], rep: &mut Report)
     rep.s_entries = c.sess.len();
     if c.st.is_full() {
         store_full(c, rep);
+    }
+}
+
+/// The largest number of times that the theorem tier checks one declaration again.
+const TIER_ROUNDS: u32 = 8;
+
+/// `add_decl` with the theorem tier. `k` is the position of `d` among the theorems, if `d` is a theorem. If the declaration is not accepted and the check needed the value of a theorem that the tier did not keep, the value is read into the frozen tier and the declaration is checked again. `set` gets the axioms of the value of a theorem in the tier. An error is a failure to read the export again.
+fn tier_add(
+    c: &mut Checker,
+    d: &Decl,
+    k: usize,
+    z: &mut tier::Lazy,
+    ds: &[Decl],
+    ax: &mut Axioms,
+    set: &mut Option<u32>,
+) -> Result<Option<rulean_core::tc::Fault>, String> {
+    let mut fault = tier_once(c, d, k, z, ax, set)?;
+    let mut rounds = 0;
+    while fault.is_some() && !c.lazy_need.is_empty() && rounds < TIER_ROUNDS {
+        rounds += 1;
+        let need = core::mem::take(&mut c.lazy_need);
+        let mut loaded = false;
+        for n in need {
+            if let Some(v) = z.load(&mut c.st, ds, n)? {
+                let s = c.env.find(n);
+                c.env.set_thm_value(s, v);
+                loaded = true;
+            }
+        }
+        if !loaded {
+            break;
+        }
+        z.retries += 1;
+        fault = tier_once(c, d, k, z, ax, set)?;
+    }
+    Ok(fault)
+}
+
+/// One `add_decl` of `tier_add`. The value of a theorem in the tier is read into the scratch tier first.
+fn tier_once(
+    c: &mut Checker,
+    d: &Decl,
+    k: usize,
+    z: &mut tier::Lazy,
+    ax: &mut Axioms,
+    set: &mut Option<u32>,
+) -> Result<Option<rulean_core::tc::Fault>, String> {
+    match d {
+        Decl::Thm(t) if t.value == LAZY => {
+            c.st.set_scratch(true);
+            let v = z.read(&mut c.st, k)?;
+            z.reads += 1;
+            *set = Some(ax.value_set(&c.st, &c.env, v));
+            let mut t2 = t.clone();
+            t2.value = v;
+            Ok(c.add_decl(&Decl::Thm(t2)))
+        }
+        _ => Ok(c.add_decl(d)),
     }
 }
 
@@ -513,8 +662,12 @@ impl Tally {
     }
 
     /// Reads the constants after the last call, up to the length of the environment.
-    fn step(&mut self, o: &Options, c: &Checker, rep: &mut Report) {
+    fn step(&mut self, o: &Options, c: &Checker, rep: &mut Report, set: Option<u32>) {
         self.ax.update(&c.st, &c.env);
+        // The axioms of the value of a theorem in the theorem tier, which the environment does not keep.
+        if let Some(s) = set {
+            self.ax.join(c.env.len() as u32, s);
+        }
         while self.seen < c.env.len() {
             self.seen += 1;
             let ci = c.env.at(self.seen as u32);
@@ -627,7 +780,7 @@ fn check_parallel(o: &Options, c: &mut Checker, ds: &[Decl], rep: &mut Report) {
     let mut t = Tally::new();
     for &end in plan.ends.iter().take(out.accepted as usize) {
         c.env.set_cut(end);
-        t.step(o, c, rep);
+        t.step(o, c, rep, None);
     }
     c.env.set_cut(u32::MAX);
     t.finish(rep);
@@ -881,6 +1034,23 @@ pub(crate) fn read_export<R: BufRead>(
     Result<rulean_format::Export, rulean_format::Error>,
     [u8; 32],
 )> {
+    let (r, d, _) = read_export_with(store, input, None)?;
+    Ok((r, d))
+}
+
+/// The result of `read_export_with`: the export or the parse error, the SHA-256 digest of the input, and the parser of an NDJSON input.
+pub(crate) type Parsed = (
+    Result<rulean_format::Export, rulean_format::Error>,
+    [u8; 32],
+    Option<rulean_format::Parser>,
+);
+
+/// `read_export` with the plan of the theorem tier. The parse skips the lines that `plan` marks. The result has the parser of an NDJSON input, for `Parser::reload_line`.
+pub(crate) fn read_export_with<R: BufRead>(
+    store: &mut Store,
+    input: R,
+    plan: Option<&tier::Plan>,
+) -> std::io::Result<Parsed> {
     let mut rd = Hashed::new(input);
     if rlb::is_binary(rd.fill()?) {
         let mut b = Vec::new();
@@ -895,9 +1065,11 @@ pub(crate) fn read_export<R: BufRead>(
                 format_version: BINARY_FORMAT.as_bytes().to_vec(),
             }),
         };
-        return Ok((parsed, rd.finish()));
+        return Ok((parsed, rd.finish(), None));
     }
     let mut s = Stream::new();
+    // The line number (from 0) of the next line, for the plan.
+    let mut n: u64 = 0;
     let mut tail = false;
     let mut line = Vec::new();
     loop {
@@ -906,19 +1078,32 @@ pub(crate) fn read_export<R: BufRead>(
             break;
         }
         if let Some(k) = newline(avail) {
-            s.line(store, &avail[..k]);
+            if plan.is_some_and(|p| p.skips(n)) {
+                s.skip(store, &avail[..k]);
+            } else {
+                s.line(store, &avail[..k]);
+            }
+            n += 1;
             rd.consume(k + 1);
             continue;
         }
         line.clear();
         match next_chunk(&mut rd, &mut line, store, s.bytes(), true)? {
             Chunk::End => break,
-            Chunk::Line => s.line(store, &line[..line.len() - 1]),
+            Chunk::Line => {
+                if plan.is_some_and(|p| p.skips(n)) {
+                    s.skip(store, &line[..line.len() - 1]);
+                } else {
+                    s.line(store, &line[..line.len() - 1]);
+                }
+                n += 1;
+            }
             Chunk::Tail => tail = true,
             Chunk::Over => s.full(),
         }
     }
-    Ok((s.end(tail), rd.finish()))
+    let (r, p) = s.end_keep(tail);
+    Ok((r, rd.finish(), Some(p)))
 }
 
 /// The size of a batch of input bytes that `Hashed` gives to the hash thread.
@@ -1016,7 +1201,7 @@ fn hash_part(hasher: &mut Sha256, pending: &mut Vec<u8>, thread: &Option<HashThr
 }
 
 /// The position of the first newline in `b`. The search reads 8 bytes at a time.
-fn newline(b: &[u8]) -> Option<usize> {
+pub(crate) fn newline(b: &[u8]) -> Option<usize> {
     const ONES: u64 = 0x0101_0101_0101_0101;
     const HIGH: u64 = 0x8080_8080_8080_8080;
     const NL: u64 = ONES * b'\n' as u64;
@@ -1325,7 +1510,7 @@ mod tests {
     const META: &str = r#"{"meta":{"exporter":{"name":"lean4export","version":"3.1.0"},"format":{"version":"3.1.0"},"lean":{"githash":"0","version":"4.36.0"}}}"#;
 
     fn run_on(text: &str, o: &Options) -> Report {
-        check_reader(o, text.as_bytes(), 0)
+        check_reader(o, text.as_bytes(), 0, None)
             .expect("no read error")
             .report
     }
@@ -1449,6 +1634,31 @@ mod tests {
             r#"{"axiom":{"name":2,"levelParams":[],"type":1,"isUnsafe":false}}"#,
             r#"{"thm":{"all":[3],"levelParams":[],"name":3,"type":1,"value":2}}"#
         )
+    }
+
+    #[test]
+    fn theorem_tier_gives_the_same_verdict_and_axioms() {
+        // The line of the value comes after the previous declaration, as in an export of Lean, so the theorem tier skips it.
+        let text =
+            theorem_with_axiom().replace("{\"ie\":2,\"const\":{\"name\":2,\"us\":[]}}\n", "");
+        let text = text.replace(
+            "{\"thm\"",
+            "{\"ie\":2,\"const\":{\"name\":2,\"us\":[]}}\n{\"thm\"",
+        );
+        assert_eq!(text.lines().count(), theorem_with_axiom().lines().count());
+        let path = std::env::temp_dir().join(format!("rulean-tier-{}.ndjson", std::process::id()));
+        std::fs::write(&path, &text).expect("write the export");
+        let p = path.to_string_lossy().into_owned();
+        let o = Options::default();
+        let r = check_reader(&o, text.as_bytes(), 0, Some(&p))
+            .expect("no read error")
+            .report;
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(r.code, Code::Accept, "{:?}", r.error);
+        assert_eq!(r.axioms_used, vec!["A".to_owned(), "h".to_owned()]);
+        let t = r.tier.expect("the run used the theorem tier");
+        assert_eq!((t.skipped, t.theorems, t.reads, t.loads), (1, 1, 1, 0));
+        assert!(report::json(&r).contains(r#""theorem_tier": { "skipped": 1"#));
     }
 
     #[test]

@@ -514,6 +514,8 @@ pub struct Checker<S: Source<B> = NoSource, B: Base = NoBase> {
     pub(crate) pin_done: u32,
     /// The targets whose declaration is not equal to the reference, in the order of the comparison.
     pub pin_mismatch: Vec<NameId>,
+    /// The theorems whose value the check of the current declaration needed and did not have, because the parse did not read it (spec perf/20.5). If the declaration is not accepted, the caller reads these values and checks the declaration again.
+    pub lazy_need: Vec<NameId>,
     /// `--trust-primitives-by-name`: keep the extensions on after a mismatch, as the official kernel does.
     pub trust_primitives: bool,
     /// The flags of the semantics profile (spec 05.2).
@@ -625,6 +627,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             pin_off: 0,
             pin_done: 0,
             pin_mismatch: Vec::new(),
+            lazy_need: Vec::new(),
             trust_primitives: false,
             flags: Profile::V4_35.flags(),
             kernel_api: false,
@@ -1168,6 +1171,23 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             self.c_lps.put(e.0, raw(us.0), r.0);
         }
         r
+    }
+
+    /// Notes the theorem of the slot `s` in `lazy_need` if its value is not read.
+    pub(crate) fn note_lazy(&mut self, s: u32) {
+        let c = self.env.at(s);
+        if c.is_lazy() {
+            let n = c.name;
+            let mut i = 0;
+            let mut seen = false;
+            while i < self.lazy_need.len() {
+                seen = seen || self.lazy_need[i] == n;
+                i += 1;
+            }
+            if !seen {
+                self.lazy_need.push(n);
+            }
+        }
     }
 
     /// The value of the constant of the slot with the levels for its parameters (`instantiate_value_lparams`).

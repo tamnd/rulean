@@ -52,6 +52,25 @@ pub struct Report {
     pub probes: rulean_store::ProbeStats,
     /// The memory of the main checker at the end of the run.
     pub memory: MemoryReport,
+    /// The counts of the theorem tier, if the run used it (spec perf/20.5).
+    pub tier: Option<TierReport>,
+}
+
+/// The counts of the theorem tier (spec perf/20.5).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TierReport {
+    /// The expression lines that the parse skipped.
+    pub skipped: u64,
+    /// The theorems whose value the parse skipped.
+    pub theorems: u64,
+    /// The reads of a theorem value for the check of the theorem.
+    pub reads: u64,
+    /// The reads of a theorem value into the frozen tier for an unfold.
+    pub loads: u64,
+    /// The checks of a declaration again after a load.
+    pub retries: u64,
+    /// The time of the first pass in milliseconds.
+    pub mark_ms: u64,
 }
 
 /// The memory of the main checker at the end of a run, in bytes. All values are estimates from the capacities of the arrays (spec 05.11.1), so they can be more than the resident memory.
@@ -228,6 +247,13 @@ pub fn json(r: &Report) -> String {
             .collect::<Vec<_>>()
             .join(", ")
     ));
+    match &r.tier {
+        Some(t) => s.push_str(&format!(
+            "  \"theorem_tier\": {{ \"skipped\": {}, \"theorems\": {}, \"reads\": {}, \"loads\": {}, \"retries\": {}, \"mark_ms\": {} }},\n",
+            t.skipped, t.theorems, t.reads, t.loads, t.retries, t.mark_ms
+        )),
+        None => s.push_str("  \"theorem_tier\": null,\n"),
+    }
     s.push_str("  \"slowest\": [");
     for (i, (n, us)) in r.slowest.iter().enumerate() {
         if i > 0 {

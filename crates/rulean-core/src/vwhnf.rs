@@ -112,7 +112,10 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         let info = self.env.at(s);
         let value = match info.value() {
             Some(x) => x,
-            None => return VId::NONE,
+            None => {
+                self.note_lazy(s);
+                return VId::NONE;
+            }
         };
         let np = info.lparams.len();
         if self.st.level_list_items(ls).len() != np {

@@ -115,7 +115,7 @@ fn check_modules(o: &Options, search: &[PathBuf]) -> Result<Run, Code> {
         lean_version: l.lean_version,
         format_version: format!("olean-{}", l.version).into_bytes(),
     };
-    let mut r = check::check_export(o, store, export, rep, start);
+    let mut r = check::check_export(o, store, export, rep, start, None);
     confirm(&l.files, &l.sha256, &mut r.report);
     Ok(r)
 }

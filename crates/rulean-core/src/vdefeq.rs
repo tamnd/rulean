@@ -142,6 +142,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         }
         let info = self.env.at(s);
         if info.value().is_none() || info.lparams.len() != self.st.level_list_items(ls).len() {
+            self.note_lazy(s);
             return 0;
         }
         match info.hints() {

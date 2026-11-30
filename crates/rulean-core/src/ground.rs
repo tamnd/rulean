@@ -8,7 +8,7 @@
 
 use alloc::vec::Vec;
 use rulean_nat::Nat;
-use rulean_store::ids::{Tier, low, raw};
+use rulean_store::ids::{LAZY, Tier, low, raw};
 use rulean_store::{Base, Expr, ExprId, Literal, NameId, NatId, Raw};
 
 use crate::env::ConstKind;
@@ -999,7 +999,9 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         let c = self.env.at(s);
         let lps_ok = nls == c.lparams.len();
         match &c.kind {
-            ConstKind::Defn { value, .. } | ConstKind::Thm { value } if lps_ok => {
+            ConstKind::Defn { value, .. } | ConstKind::Thm { value }
+                if lps_ok && *value != LAZY =>
+            {
                 CKind::Defn(s, *value)
             }
             ConstKind::Induct(_) => CKind::Type,

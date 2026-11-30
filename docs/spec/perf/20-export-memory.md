@@ -57,16 +57,41 @@ The design depends on four values of the Mathlib export that are not measured. A
 
 The corpus workflow runs `rulean stats` before the check, so the values come from the same export as the check.
 
+The corpus run 46362659897 gave these values for Mathlib: 112.1 M lines, 107.0 M expression lines and 721845 declarations, of which 524582 are theorems. Only the value of one theorem reaches 63.8% of the expression lines. Of the lines that the value of a theorem reached first, a later declaration reached 12.7%. No line that a theorem value reaches comes before the previous declaration line. The parse found an equal node in the frozen table for 0% of the interns. The pass took 18.6 s, and the check took 946 s of CPU time.
+
 ## 20.5 Design
 
-The design has three parts. Each part is a PR, and each PR gives the memory object of a corpus run.
+The design has two parts. Each part is a PR.
 
-1. **A theorem tier.** A first pass over the export marks each expression line that a line outside the value of one theorem refers to. The pass reads only the indices of the lines, so it does not make nodes. The parser then puts the unmarked nodes of the value of a theorem in a third tier, and the store clears this tier after the check of the theorem. A marked node goes in the frozen tier as now. So no node changes its tier, and no handle changes. The theorem keeps the byte range of the export lines between the previous declaration line and its own line. A per-node offset would cost 8 bytes for each node, so it is not used. The time of the first pass is in the report, and it must be less than 5% of the time of the check.
-2. **The read again of a theorem value.** If lazy delta unfolds a theorem whose value was released, the checker parses the byte range of 1 again into the scratch tier, with a temporary index for the lines of the range. A line outside the range is a marked node, so it already has a frozen handle. The export file is mapped, so a read again costs only the lines of the range. The count of these reads goes in the report.
-3. **No table for the export nodes.** If the measure of 20.4 shows that the parse finds almost no equal node in the frozen table, the parse appends a node without a walk of the table. The checker keeps one handle for each term in its own tier. A checker node that is equal to an export node then has a different handle. A missed share must cost time and not a verdict. [U: each test of equality by handle in engine R and engine F must be checked to have a structural test after it.] The perf set measures this cost, and part 3 is not merged if the perf set is slower.
+### 20.5.1 The theorem tier
+
+Parts 1 and 2 of the first version of this design are one part, because the measures of 20.4 show that a third tier of the store is not necessary. The theorem tier uses the scratch tier, which the store already clears after each declaration.
+
+1. **The first pass.** If the input is a regular NDJSON file and the check is sequential, `check` first reads the file with the pass of `rulean stats`. The pass keeps the line number of each expression line and, for each theorem, the index of its value, the byte offset and the line number of the line after the previous declaration line, and the byte offset of the theorem line. A theorem is lazy if each line that only its value reaches is in this range, and if only its value reaches the line of the value. The result is one bit for each line of the file: the line is reached only by the value of a lazy theorem.
+2. **The parse.** The parse does not make a node for a marked line. It reads only the index of the line, and the index gets the handle `LAZY`. A reference to `LAZY` from a line that is not marked is a parse error, so a wrong mark cannot give a wrong term. The value of a lazy theorem is `LAZY`. The parser stays in memory after the parse, because its index tables are necessary for the second read.
+3. **The check of a lazy theorem.** Before the check, the checker reads the byte range of the theorem from the file and parses its marked lines again, into the scratch tier. The other lines of the range already have a frozen node. The declaration then has the scratch value. The environment keeps `LAZY` as the value of the theorem. The store clears the scratch tier after the check, as for each declaration.
+4. **The axioms.** The axioms of a theorem come from its value too (spec 09.4). The value is in the store only during the check, so the CLI computes the axioms of the value before the check and adds them to the set of the theorem after the check.
+5. **An unfold of a lazy theorem.** The value of a theorem with the value `LAZY` is not available, so each engine sees the theorem as a constant with no value, and notes its name. If the check of a declaration fails and a name is noted, the CLI reads the values of the noted theorems into the frozen tier, puts them in the environment, and checks the declaration again. A theorem is read at most one time in this way. A check that notes a name and accepts the declaration keeps no session entry, because a `whnf` entry can then stop before the real normal form. So a lazy theorem can change the time of a check but not its verdict.
+6. **The mode.** The option `--theorem-tier on|off|auto` selects the mode. The default `auto` uses the tier for a file of at least 1 GiB. A small export fits in memory without the tier, and the tier costs time (see the measures). The report has the object `theorem_tier`, with the skipped lines, the lazy theorems, the reads, the loads into the frozen tier, the checks again and the time of the first pass.
+7. **The limit of the session copies.** The base of the limit of `--session-copies` is the count of the expression lines of the first pass, so the tier does not make the limit smaller.
+
+The measures with `--theorem-tier on` (one thread, Apple M-series, the minimum is not taken):
+
+| Export | Frozen nodes of the parse | Peak memory | Instructions | Lazy theorems | Loads |
+|---|---|---|---|---|---|
+| Init, tier off | 6.14 M | 411 MB | 81.3 G | | |
+| Init, tier on | 1.66 M | 257 MB | 93.4 G | 35988 | 0 |
+| Std, tier off | 9.93 M | 827 MB | 147.6 G | | |
+| Std, tier on | 3.14 M | 593 MB | 166.7 G | 62216 | 0 |
+
+The first pass costs about 10 G instructions on Init, which is more than the parse. On Mathlib the pass of `rulean stats` took 2% of the time of the check. [U: the peak memory of a corpus run of Mathlib with the tier.]
+
+### 20.5.2 No table for the export nodes
+
+If the measure of 20.4 shows that the parse finds almost no equal node in the frozen table, the parse appends a node without a walk of the table. The checker keeps one handle for each term in its own tier. A checker node that is equal to an export node then has a different handle. A missed share must cost time and not a verdict. [U: each test of equality by handle in engine R and engine F must be checked to have a structural test after it.] The perf set measures this cost, and this part is not merged if the perf set is slower. The measure of 20.4 is 0% for Mathlib.
 
 ## 20.6 Gate
 
 - The Mathlib corpus run with one thread gives the verdict of official for each declaration, and the peak resident memory is at most 4096 MiB (P1.f).
-- The perf set of the Arena is not slower than before part 1 (the minimum of 3 runs).
+- The perf set of the Arena is not slower than before 20.5.1 (the minimum of 3 runs).
 - 225 of 225 Arena tests give the expected verdict, and the 28 exports give 0 differences.

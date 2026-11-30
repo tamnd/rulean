@@ -5,7 +5,7 @@
 //! The checker adds the declarations in input order, so the constants that a new constant uses are already in the environment, except the other members of the same inductive group. `update` computes the sets of the new constants from the sets of the old ones, and then joins the sets of the new constants that use each other until no set changes.
 
 use alloc::vec::Vec;
-use rulean_store::ids::{low, raw};
+use rulean_store::ids::{LAZY, low, raw};
 use rulean_store::{Base, Expr, ExprId, NameId, Store};
 
 use crate::env::{ConstKind, Env};
@@ -75,6 +75,22 @@ impl Axioms {
         acc
     }
 
+    /// The set of the constants of `e`, which uses only constants of the environment. The value of a theorem that the environment keeps as `LAZY` gives its set with this call, while the value is in the store.
+    pub fn value_set<B: Base>(&mut self, st: &Store<B>, env: &Env, e: ExprId) -> u32 {
+        let next = env.len() as u32 + 1;
+        let mut edges: Vec<(u32, u32)> = Vec::new();
+        self.of_expr(st, env, e, next, next, &mut edges)
+    }
+
+    /// Adds the set `set` of `value_set` to the set of the slot `s`. A slot that `update` did not see does not change.
+    pub fn join(&mut self, s: u32, set: u32) {
+        let i = s as usize;
+        if i < self.of_slot.len() {
+            let a = self.of_slot[i];
+            self.of_slot[i] = self.union(a, set);
+        }
+    }
+
     /// Computes the sets of the constants that were added to the environment after the last call. If the environment became shorter, the sets of the removed slots are removed first.
     pub fn update<B: Base>(&mut self, st: &Store<B>, env: &Env) {
         let n = env.len();
@@ -120,6 +136,10 @@ impl Axioms {
         match &ci.kind {
             ConstKind::Axiom => self.single(ci.name),
             ConstKind::Quot { .. } => 0,
+            ConstKind::Thm { value } if *value == LAZY => {
+                // The caller adds the set of the value with `join` (spec perf/20.5).
+                self.of_expr(st, env, ci.ty, s, first, edges)
+            }
             ConstKind::Defn { value, .. }
             | ConstKind::Thm { value }
             | ConstKind::Opaque { value } => {

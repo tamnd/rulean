@@ -18,7 +18,7 @@ use crate::exit::Code;
 /// The state of a line that no root reaches.
 const FREE: u32 = 0;
 /// The state of a line that a shared root, or the values of two theorems, reach. A line with the state `k + 1` is reached only by the value of theorem `k`, where the first theorem is 1.
-const SHARED: u32 = 1;
+pub(crate) const SHARED: u32 = 1;
 /// The value of an index that has no line.
 const NONE: u32 = u32::MAX;
 
@@ -337,9 +337,24 @@ fn scan(b: &[u8], nums: &mut Vec<Num>) -> Top {
     top
 }
 
+/// The lines of the value of one theorem in the export (spec perf/20.5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ThmRange {
+    /// The expression index of the value.
+    pub root: u64,
+    /// True if the lines that only this value reaches are all in the range, so the parse can skip them.
+    pub lazy: bool,
+    /// The byte offset of the line after the previous declaration line.
+    pub start: u64,
+    /// The line number (from 0) of the line at `start`.
+    pub line0: u64,
+    /// The byte offset of the theorem line.
+    pub end: u64,
+}
+
 /// The child lines of each expression line and the state of each line.
 #[derive(Debug)]
-struct Graph {
+pub(crate) struct Graph {
     /// The line number of each index, or `NONE`. The line number of an expression line is its position among the expression lines.
     line: Vec<u32>,
     /// The position of the first child of each line in `kids`, with one more entry at the end.
@@ -352,6 +367,16 @@ struct Graph {
     stack: Vec<(u32, u32)>,
     /// The count of the expression lines at the previous declaration line.
     range_start: u32,
+    /// The line number (from 0) of each expression line, if `record` is true.
+    pub ord: Vec<u32>,
+    /// The ranges of the theorems in input order, if `record` is true.
+    pub thms: Vec<ThmRange>,
+    /// Keep `ord` and `thms`.
+    record: bool,
+    /// The byte offset and the line number of the current line.
+    pub at: (u64, u64),
+    /// The byte offset and the line number of the line after the previous declaration line.
+    after_decl: (u64, u64),
 }
 
 impl Graph {
@@ -363,7 +388,27 @@ impl Graph {
             state: Vec::new(),
             stack: Vec::new(),
             range_start: 0,
+            ord: Vec::new(),
+            thms: Vec::new(),
+            record: false,
+            at: (0, 0),
+            after_decl: (0, 0),
         }
+    }
+
+    /// The state of the line of the expression index `index`, or `FREE` if the index has no line.
+    pub fn state_of(&self, index: u64) -> u32 {
+        let l = self.lookup(index);
+        if l == NONE {
+            FREE
+        } else {
+            self.state[l as usize]
+        }
+    }
+
+    /// The final state of each expression line, in line order.
+    pub fn states(&self) -> &[u32] {
+        &self.state
     }
 
     fn lookup(&self, index: u64) -> u32 {
@@ -405,6 +450,10 @@ impl Graph {
         self.line[i] = id;
         self.start.push(end);
         self.state.push(FREE);
+        if self.record {
+            self.ord
+                .push(u32::try_from(self.at.1).map_err(|_| too_large())?);
+        }
         c.expr_lines += 1;
         c.max_index = c.max_index.max(ie);
         Ok(())
@@ -426,6 +475,15 @@ impl Graph {
         }
         for &(k, d, v) in nums {
             if top == Top::Thm && k == Key::Value && d == 2 {
+                if self.record {
+                    self.thms.push(ThmRange {
+                        root: v,
+                        lazy: true,
+                        start: self.after_decl.0,
+                        line0: self.after_decl.1,
+                        end: self.at.0,
+                    });
+                }
                 self.walk(v, tag, c);
             }
         }
@@ -448,6 +506,12 @@ impl Graph {
             } else if s == FREE {
                 if t != SHARED && n < self.range_start {
                     c.outside += 1;
+                    if self.record
+                        && t >= 2
+                        && let Some(r) = self.thms.get_mut((t - 2) as usize)
+                    {
+                        r.lazy = false;
+                    }
                 }
                 t
             } else {
@@ -477,6 +541,15 @@ impl Graph {
 
 /// Reads an NDJSON export and gives its measures. A binary export is an error, because its nodes have no lines.
 pub fn measure<R: BufRead>(input: &mut R) -> std::io::Result<Counts> {
+    let (c, _) = walk_export(input, false)?;
+    Ok(c)
+}
+
+/// The pass of `measure`. With `record`, the graph keeps the line number of each expression line and the range of each theorem, for the theorem tier (spec perf/20.5).
+pub(crate) fn walk_export<R: BufRead>(
+    input: &mut R,
+    record: bool,
+) -> std::io::Result<(Counts, Graph)> {
     if rlb::is_binary(input.fill_buf()?) {
         return Err(std::io::Error::other(
             "stats reads only an NDJSON export, not the binary format",
@@ -484,6 +557,7 @@ pub fn measure<R: BufRead>(input: &mut R) -> std::io::Result<Counts> {
     }
     let mut c = Counts::default();
     let mut g = Graph::new();
+    g.record = record;
     let mut buf = Vec::new();
     let mut nums = Vec::new();
     loop {
@@ -492,6 +566,7 @@ pub fn measure<R: BufRead>(input: &mut R) -> std::io::Result<Counts> {
         if n == 0 {
             break;
         }
+        g.at = (c.bytes, c.lines);
         c.lines += 1;
         c.bytes += n as u64;
         let top = scan(&buf, &mut nums);
@@ -500,12 +575,15 @@ pub fn measure<R: BufRead>(input: &mut R) -> std::io::Result<Counts> {
                 c.expr_bytes += n as u64;
                 g.add_expr(&nums, &mut c)?;
             }
-            Top::Thm | Top::Decl => g.add_decl(top, &nums, &mut c),
+            Top::Thm | Top::Decl => {
+                g.add_decl(top, &nums, &mut c);
+                g.after_decl = (c.bytes, c.lines);
+            }
             Top::None => {}
         }
     }
     g.finish(&mut c);
-    Ok(c)
+    Ok((c, g))
 }
 
 #[cfg(test)]

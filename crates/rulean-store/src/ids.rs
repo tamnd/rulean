@@ -83,6 +83,9 @@ pub const MAX_INDEX: Raw = 1 << INDEX_BITS;
 /// The first code of the extra blocks of `App`. The codes 0 to 9 are the numbers of the kinds, and the codes 10 to 15 are the blocks 1 to 6 of `App`.
 pub const APP_CODE: u32 = 10;
 
+/// The handle that stands for the value of a theorem that the parse did not read (spec perf/20.5). The check of the theorem reads the value again. It is not the handle of a node, because `max_index` stops 2 indices before it.
+pub const LAZY: ExprId = ExprId(Raw::MAX - 1);
+
 /// A handle to an expression (spec 04.2.1 and perf/17).
 ///
 /// ```text
@@ -137,10 +140,10 @@ impl ExprId {
     }
 }
 
-/// The largest number of nodes of the kind `k` in one tier: 7 times 2^27 for `App` and 2^27 for the other kinds (with the `wide` feature, 7 times 2^59 and 2^59).
+/// The largest number of nodes of the kind `k` in one tier: 7 times 2^27 for `App` and 2^27 for the other kinds (with the `wide` feature, 7 times 2^59 and 2^59). The last 2 `App` indices are not used, so that the handles `Raw::MAX` and `LAZY` are never the handle of a node.
 pub fn max_index(k: Kind) -> usize {
     match k {
-        Kind::App => (MAX_INDEX as usize) * (16 - APP_CODE as usize + 1),
+        Kind::App => (MAX_INDEX as usize) * (16 - APP_CODE as usize + 1) - 2,
         _ => MAX_INDEX as usize,
     }
 }
@@ -211,7 +214,9 @@ mod tests {
                 }
             }
         }
-        assert_eq!(max_index(Kind::App), 7 * MAX_INDEX as usize);
+        assert_eq!(max_index(Kind::App), 7 * MAX_INDEX as usize - 2);
+        assert_eq!(LAZY.0, Raw::MAX - 1);
+        assert_eq!(LAZY.index(), 7 * MAX_INDEX as usize - 2);
         assert_eq!(max_index(Kind::Pi), MAX_INDEX as usize);
         // The first node of the second block of `App` has the first extra code.
         let e = ExprId::new(Tier::Frozen, Kind::App, MAX_INDEX);

@@ -462,6 +462,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             if let Expr::Const(c, _) = self.st.node(f) {
                 let slot = self.find_const(c);
                 if slot != 0 {
+                    self.note_lazy(slot);
                     if let Some(v) = self.env.at(slot).value() {
                         if let Expr::Lam(b) = self.st.node(v) {
                             if let Expr::BVar(0) = self.st.node(b.body) {

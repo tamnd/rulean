@@ -7,7 +7,7 @@
 #
 # - fetch: gets the project at the commit of the Arena test, does the pre-build step of the Arena test, and builds the module with `lake build`, as the Arena does.
 # - export: exports the module with leanexport into WORK/export.ndjson, and compares its SHA-256 digest with the digest of the Arena export.
-# - stats: runs `rulean stats` on the export, with the output in WORK/out/stats.txt (spec perf/20.4). For mathlib, the step does not use --parse, because the parse into a full store needs more memory than the runner has.
+# - stats: runs `rulean stats --parse` on the export, with the output in WORK/out/stats.txt (spec perf/20.4).
 # - check: runs `rulean check` on the export, with a JSON report in WORK/out/check.json.
 # - official: runs the official kernel `leanchecker --from-export` of the same Lean release on the export. scripts/corpus-gate.sh compares its time with the time of the step check (the full suite of spec 08.7.2).
 # - olean: runs `rulean olean` on the oleans of the module, with a JSON report in WORK/out/olean.json.
@@ -108,11 +108,7 @@ case "$step" in
     fi
     ;;
   stats)
-    args=(--parse)
-    if [ "$test" = mathlib ]; then
-      args=()
-    fi
-    /usr/bin/time -v -o "$work/out/stats.time" "$rulean" stats "${args[@]}" "$export" | tee "$work/out/stats.txt"
+    /usr/bin/time -v -o "$work/out/stats.time" "$rulean" stats --parse "$export" | tee "$work/out/stats.txt"
     ;;
   check)
     /usr/bin/time -v -o "$work/out/check.time" "$rulean" check --threads "$threads" --format text --report "$work/out/check.json" "$export"

@@ -115,7 +115,10 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         if body == VId::NONE {
             return VId::NONE;
         }
-        // The fuel and the size of the arena bound the work of one check.
+        // The fuel, the work count and the size of the arena bound the work of one check.
+        if self.v_spent() {
+            return VId::NONE;
+        }
         if self.vs.fuel == 0 || self.vs.a.live_bytes() > V_CHECK_BYTES {
             self.vs.stats.fuel_stops += 1;
             return self.v_stop();
@@ -181,6 +184,9 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         }
         if self.vs.depth >= V_MAX_DEPTH || self.vs.rdepth >= V_RED_DEPTH {
             return self.v_stop();
+        }
+        if self.v_spent() {
+            return VId::NONE;
         }
         self.vs.depth += 1;
         self.vs.rdepth += 1;

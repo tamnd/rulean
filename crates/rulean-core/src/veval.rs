@@ -40,6 +40,8 @@ pub const V_MAX_DEPTH: u32 = 32768;
 pub const V_RED_DEPTH: u32 = 2048;
 /// The largest number of unfolds of engine V in one check. A check that needs more makes engine V stop, and engine R checks the declaration. A unary recursion on a large literal, such as `Nat.sub x 4294967296` with a local `x`, then costs a bounded time.
 pub const V_FUEL: u32 = 1 << 17;
+/// The largest work count (`VStats::work`) of engine V in one check. The fuel bounds only the unfolds, and this bound also covers the work between two unfolds, so that each check of engine V ends.
+pub const V_WORK: u64 = 1 << 26;
 /// The mask with all 64 bits.
 const FULL: u64 = u64::MAX;
 
@@ -70,6 +72,10 @@ pub struct VStats {
     /// The unfolds of a definition, and the checks that stopped because they used all the fuel or because the arena became too large.
     pub unfolds: u64,
     pub fuel_stops: u64,
+    /// The compares of the arguments before an unfold that stopped and gave false (`v_try_struct`).
+    pub try_stops: u64,
+    /// The largest work count of one check that engine V accepted.
+    pub work_hi: u64,
 }
 
 impl VStats {
@@ -89,6 +95,21 @@ impl VStats {
         self.disagree += b.disagree;
         self.unfolds += b.unfolds;
         self.fuel_stops += b.fuel_stops;
+        self.try_stops += b.try_stops;
+        if b.work_hi > self.work_hi {
+            self.work_hi = b.work_hi;
+        }
+    }
+
+    /// The work count of engine V, which `V_WORK` bounds: the calls of `v_eval`, `v_infer` and `v_eq` with their memo hits, and the unfolds. A sequential run gives the same count on each machine.
+    pub fn work(&self) -> u64 {
+        self.evals
+            + self.eval_hits
+            + self.infers
+            + self.infer_hits
+            + self.eqs
+            + self.eq_hits
+            + self.unfolds
     }
 }
 
@@ -167,6 +188,10 @@ pub struct VState {
     pub(crate) rdepth: u32,
     /// The unfolds that the check can still do (`V_FUEL`).
     pub(crate) fuel: u32,
+    /// The work count at the start of the check, the bound of the check (`V_WORK`), and the bound now, which is lower in `v_try_struct`.
+    pub(crate) work_start: u64,
+    pub(crate) check_end: u64,
+    pub(crate) work_end: u64,
     /// The log2 of the sizes of the eval and infer memos and of the equality cache.
     pub(crate) eval_bits: u32,
     pub(crate) eq_bits: u32,
@@ -406,6 +431,18 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
     pub(crate) fn v_stop(&mut self) -> VId {
         self.vs.bad = true;
         VId::NONE
+    }
+
+    /// True if the work count is over the bound now (`V_WORK`, or the bound of `v_try_struct`). Engine V then stops.
+    pub(crate) fn v_spent(&mut self) -> bool {
+        if self.vs.stats.work() <= self.vs.work_end {
+            return false;
+        }
+        if self.vs.work_end == self.vs.check_end {
+            self.vs.stats.fuel_stops += 1;
+        }
+        self.v_stop();
+        true
     }
 
     /// The node of `v` after `v_force`.

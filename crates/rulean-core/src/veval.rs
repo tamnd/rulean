@@ -28,6 +28,8 @@ const EQ_BITS_MAX: u32 = 18;
 const MASK_BITS: u32 = 20;
 /// The log2 of the number of entries of the prune memo.
 const PRUNE_BITS: u32 = 14;
+/// The log2 of the number of entries of the atom memo.
+const ATOM_BITS: u32 = 16;
 /// The log2 of the number of entries of the level memo.
 const LEVEL_BITS: u32 = 14;
 /// The largest recursion depth of `v_mask`. A deeper node gets the full mask, which is always correct.
@@ -141,6 +143,8 @@ pub struct VState {
     projs: Vec<EvalEntry>,
     /// The masks of the terms, at the key of the term. An entry is free if its key is `Raw::MAX`.
     masks: Vec<MaskEntry>,
+    /// The values of the sorts, the constants and the literals, at the key (term, substitution). An entry is free if its value is `u32::MAX`.
+    atoms: Vec<EvalEntry>,
     /// The prune memo: the result of `v_prune_at` at the key (environment, number of entries, mask). An entry is free if its result is `u32::MAX`.
     prunes: Vec<PruneEntry>,
     /// The level memo, at the key (tag, level or list, substitution). A tag of 1 is a level and a tag of 2 is a level list. An entry is free if its key is 0.
@@ -196,6 +200,18 @@ impl VState {
         i = 0;
         while i < m {
             self.masks.push(MaskEntry { k: Raw::MAX, v: 0 });
+            i += 1;
+        }
+        let t = 1usize << ATOM_BITS;
+        self.atoms = Vec::with_capacity(t);
+        i = 0;
+        while i < t {
+            self.atoms.push(EvalEntry {
+                t: 0,
+                e: 0,
+                s: 0,
+                v: u32::MAX,
+            });
             i += 1;
         }
         let p = 1usize << PRUNE_BITS;
@@ -313,6 +329,11 @@ impl VState {
             self.prunes[i].r = u32::MAX;
             i += 1;
         }
+        i = 0;
+        while i < self.atoms.len() {
+            self.atoms[i].v = u32::MAX;
+            i += 1;
+        }
         self.stk.truncate(0);
         self.bad = false;
         self.depth = 0;
@@ -329,6 +350,7 @@ impl VState {
             + self.eqs.capacity() * core::mem::size_of::<EqEntry>()
             + self.masks.capacity() * core::mem::size_of::<MaskEntry>()
             + self.prunes.capacity() * core::mem::size_of::<PruneEntry>()
+            + self.atoms.capacity() * core::mem::size_of::<EvalEntry>()
             + self.lvl_k.capacity() * 12
     }
 }
@@ -345,6 +367,10 @@ pub(crate) fn eq_slot(a: VId, b: VId, bits: u32) -> usize {
 pub(crate) fn proj_slot(e: ExprId, sub: VSub, bits: u32) -> usize {
     let h = hash::mix_raw(hash::mix(0x66, sub.0), e.0);
     (hash::finish(h) >> (32 - bits)) as usize
+}
+
+fn atom_slot(e: ExprId, sub: VSub) -> usize {
+    (hash::finish(hash::mix_raw(hash::mix(0x67, sub.0), e.0)) >> (32 - ATOM_BITS)) as usize
 }
 
 fn mask_slot(e: ExprId) -> usize {
@@ -423,9 +449,12 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         if self.vs.bad {
             return VId::NONE;
         }
-        // An atom reads no memo.
-        if is_atom(e.kind()) {
+        // A bound variable reads no memo. A sort, a constant or a literal reads the atom memo, because its value does not depend on the environment.
+        if e.kind() == Kind::BVar {
             return self.v_eval_node(e, env, sub);
+        }
+        if is_atom(e.kind()) {
+            return self.v_eval_atom(e, sub);
         }
         if self.vs.depth >= V_MAX_DEPTH {
             return self.v_stop();
@@ -475,6 +504,25 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             if range != 0 {
                 self.vs.projs[ps] = x;
             }
+        }
+        r
+    }
+
+    /// The value of the sort, constant or literal `e`, with the atom memo.
+    fn v_eval_atom(&mut self, e: ExprId, sub: VSub) -> VId {
+        let slot = atom_slot(e, sub);
+        let x = self.vs.atoms[slot];
+        if x.v != u32::MAX && x.t == e.0 && x.s == sub.0 {
+            return VId(x.v);
+        }
+        let r = self.v_eval_node(e, VEnv::NIL, sub);
+        if !self.vs.bad {
+            self.vs.atoms[slot] = EvalEntry {
+                t: e.0,
+                e: 0,
+                s: sub.0,
+                v: r.0,
+            };
         }
         r
     }

@@ -721,7 +721,7 @@ impl Parser {
                 let f = self.expr_at(b, &a, keys::FN);
                 let x = self.expr_at(b, &a, keys::ARG);
                 if self.ok() {
-                    id = store.mk_app(f, x);
+                    id = store.mk_app_once(f, x);
                 }
             }
             keys::LAM | keys::FORALL_E => {

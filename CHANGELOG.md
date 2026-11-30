@@ -4,6 +4,20 @@ All changes that a user can see are in this file. The format follows Keep a Chan
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-11-30
+
+### Changed
+
+- Engine V is the first engine of the default check. It checks each declaration first. When engine V declines a declaration, engine F does the check of that declaration, so the verdicts do not change (#320).
+- Engine V keeps the environments in frames and keeps a memo for the unfolds of definitions (#317).
+- The memory budget counts the memory of engine V (#318).
+- Each check of engine V has a work bound. When a check goes above the bound, engine V declines the declaration (#319).
+- The work baseline of the release has the values of the new default engine. On Init, the work goes from 120126032 to 52085460. On Std, the work goes from 214033839 to 90730182 (#321).
+
+### Documentation
+
+- The spec has the new section perf/19.15. It gives the profile of the default engine on Init, the result of each compare, and four designs that did not make the check faster (#322).
+
 ## [0.8.16] - 2026-11-30
 
 ### Added
@@ -618,7 +632,8 @@ All changes that a user can see are in this file. The format follows Keep a Chan
 - `cargo xtask subset` checks that the core crates stay in the Aeneas subset of spec 10.6. `cargo xtask all` runs it.
 - The core crates declare `#![forbid(unsafe_code)]`.
 
-[Unreleased]: https://github.com/tamnd/rulean/compare/v0.8.16...HEAD
+[Unreleased]: https://github.com/tamnd/rulean/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/tamnd/rulean/compare/v0.8.16...v0.9.0
 [0.8.16]: https://github.com/tamnd/rulean/compare/v0.8.15...v0.8.16
 [0.8.15]: https://github.com/tamnd/rulean/compare/v0.8.14...v0.8.15
 [0.8.14]: https://github.com/tamnd/rulean/compare/v0.8.13...v0.8.14

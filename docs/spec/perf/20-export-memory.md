@@ -86,9 +86,39 @@ The measures with `--theorem-tier on` (one thread, Apple M-series, the minimum i
 
 The first pass costs about 10 G instructions on Init, which is more than the parse. On Mathlib the pass of `rulean stats` took 2% of the time of the check. [U: the peak memory of a corpus run of Mathlib with the tier.]
 
-### 20.5.2 No table for the export nodes
+### 20.5.2 A smaller table for the export nodes
 
-If the measure of 20.4 shows that the parse finds almost no equal node in the frozen table, the parse appends a node without a walk of the table. The checker keeps one handle for each term in its own tier. A checker node that is equal to an export node then has a different handle. A missed share must cost time and not a verdict. [U: each test of equality by handle in engine R and engine F must be checked to have a structural test after it.] The perf set measures this cost, and this part is not merged if the perf set is slower. The measure of 20.4 is 0% for Mathlib.
+The first form of this part removed the frozen table for the export nodes. The parse appended each node with no walk of the table. That form is not safe. Spec perf/11.17 makes two equal terms without a binder the same node, so a compare by handle is the full compare for these terms, and two different handles give false. A local test of the first form on Init rejects `Bool` with `BadCtor`, because the constructor check compares the return type with the inductive application by handle. Thus the export nodes stay in the frozen table.
+
+This part makes the table smaller in place of removing it. The memory report of the corpus run 46381736090 (Mathlib, theorem tier on) gives these parts of the checker:
+
+| Part | Bytes |
+|---|---|
+| Tables | 3129 M |
+| Expression nodes | 1884 M |
+| Scratch tier | 1429 M |
+| Names | 168 M |
+| Others | 84 M |
+
+The frozen tier has 72.9 M nodes at the end: 38.8 M from the parse and 34.1 M from the check. The parse reserves the table from the size of the file and the share of the lines that the tier keeps, which gives 2^27 slots. The table doubles when its load goes above 1/2, which is at 67.1 M nodes. So the check makes the table double to 2^28 slots of 8 bytes, 2048 MiB. During the doubling the old and the new slots are in memory together, 3072 MiB.
+
+The change:
+
+- A table has a wide mode, where it doubles at a load above 3/4 in place of 1/2. The frozen expression table always uses this mode, and it keeps the mode when it doubles. On Mathlib the 72.9 M nodes then stay in 2^27 slots, 1024 MiB, and the doubling does not occur.
+- The dense mode of 17.6 adds to the wide mode. A wide table in the dense mode doubles at a load above 7/8.
+- The store tests its budget when the load of the frozen table goes above 1/2, as before the change. This test is done one time for each size of the table, so a run below the budget does not measure its memory at each new node. Thus the nodes between the load of 1/2 and the load of 3/4 also count against the budget.
+
+- The table keeps the largest count of values that it holds before it grows. The modes and each doubling set this limit, so the test at each new value is one compare. The first build of this change computed the load from the modes at each new value, and it added about 1% of instructions on Init and Std, also with no change of capacity.
+
+With linear probes, a walk for a new node reads about 2.5 slots at a load of 1/2 and about 8.5 slots at a load of 3/4. On Init and Std the reserve gives the same capacity as before, and the load stays below 1/2, so the walks do not change. Std has 10.67 M frozen nodes in 2^25 slots, a load of 0.32.
+
+| Run, one thread | Before | After |
+|---|---|---|
+| Init, instructions | 51.96 G, 52.05 G | 51.56 G, 51.77 G |
+| Std, instructions | 94.30 G, 94.90 G | 93.48 G, 94.04 G |
+| Perf set, 44 tests, lowest of 3 | 113.7 G | 113.3 G |
+
+The peak memory of Init and Std does not change, because their tables do not reach the load of 1/2. The verdicts of the 225 Arena tests, of the vrun exports and of Init and Std do not change. [U: the peak memory of a corpus run of Mathlib with this change.]
 
 ## 20.6 Gate
 

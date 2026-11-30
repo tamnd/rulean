@@ -66,7 +66,7 @@ After the change of 17.3, the corpus run 46286321836 (branch of PR #294) accepts
 
 The change has two parts.
 
-- A table has a dense mode, where it doubles at a load above 3/4 in place of 1/2. The store puts the frozen table in this mode when the next node makes the table double and the doubling goes above the budget. So 2^29 slots hold up to 402 M nodes. A walk is then longer. With linear probes, a walk for a new node reads about 8.5 slots at a load of 3/4, and about 2.5 slots at a load of 1/2.
+- A table has a dense mode, where it doubles at a load above 3/4 in place of 1/2. The store puts the frozen table in this mode when the next node makes the table double and the doubling goes above the budget. So 2^29 slots hold up to 402 M nodes. A walk is then longer. With linear probes, a walk for a new node reads about 8.5 slots at a load of 3/4, and about 2.5 slots at a load of 1/2. Since spec perf/20.5.2, the frozen expression table is always wide and doubles at a load above 3/4, so in the dense mode it doubles at a load above 7/8.
 - In the dense mode, each new frozen node counts its own bytes against the budget. Before the change, only the growth of the table made a test of the budget in the frozen tier, because the measure counts the lengths of the frozen arrays (section 16). In the dense mode the table does not grow at 1/2, so without this test the arrays could go above the budget.
 
 A run that stays below the budget does not use the dense mode, so its walks and its count of instructions do not change. The perf set of the Arena gives 107.8 G with the change, and 107.6 G before it (the minimum of 3 runs).

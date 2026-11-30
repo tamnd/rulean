@@ -154,7 +154,7 @@ impl Nodes {
                 Vec::new(),
                 Vec::new(),
             ],
-            table: Table::new(use_epochs),
+            table: frozen_table(Table::new(use_epochs), !use_epochs),
             frozen: !use_epochs,
         }
     }
@@ -491,7 +491,7 @@ impl AppMemo {
 }
 
 impl Nodes {
-    /// The bytes that the next node of `kind` adds when it makes the arrays or the table grow, or 0 if nothing grows. In the scratch tier, the arrays of one kind grow to about twice their size, so the estimate adds the current size of these arrays once more: the side records of 8 bytes and at most 16 bytes for a node. In the frozen tier, the measure counts the lengths of the arrays, so the growth of an array adds nothing (see `bytes`). The table doubles and writes each slot, so the estimate adds its current size in the two tiers. A dense frozen table does not double at a load of 1/2, so the estimate is then the bytes of the new node.
+    /// The bytes that the next node of `kind` adds when it makes the arrays or the table grow, or 0 if nothing grows. In the scratch tier, the arrays of one kind grow to about twice their size, so the estimate adds the current size of these arrays once more: the side records of 8 bytes and at most 16 bytes for a node. In the frozen tier, the measure counts the lengths of the arrays, so the growth of an array adds nothing (see `bytes`). The table doubles and writes each slot, so the estimate adds its current size in the two tiers. A dense frozen table takes a higher load before it doubles, so the estimate is then the bytes of the new node.
     pub(crate) fn growth(&self, kind: Kind) -> usize {
         let sides = &self.sides[kind as usize];
         let mut extra: usize = 0;
@@ -506,6 +506,14 @@ impl Nodes {
         }
         extra
     }
+}
+
+/// `t` in the wide mode if it is the table of the frozen tier. A frozen table only grows, so a doubling of a large table holds the old slots and the new slots at the same time, and the load of 3/4 keeps more nodes before that step (spec perf/20.5.2). On Mathlib, the 72.9 M frozen nodes then stay in 2^27 slots, and not in 2^28.
+fn frozen_table(mut t: Table, frozen: bool) -> Table {
+    if frozen {
+        t.set_wide();
+    }
+    t
 }
 
 /// The bytes of one node of `kind` in its array, without the side record (see `Nodes::bytes`).
@@ -531,7 +539,7 @@ impl<B: Base> Store<B> {
             if self.exprs.table.capacity() < want {
                 let extra = Table::bytes_for(want, false) - self.exprs.table.bytes();
                 if !self.over_budget(extra) {
-                    self.exprs.table = Table::with_capacity(want, false);
+                    self.exprs.table = frozen_table(Table::with_capacity(want, false), true);
                 }
             }
         }
@@ -548,12 +556,12 @@ impl<B: Base> Store<B> {
         !self.grow_over_budget(tier, kind)
     }
 
-    /// Puts the frozen table in the dense mode if the next node makes it double and the doubling puts the store over its budget (spec perf/17.6). Then the table takes a load of up to 3/4 before the store is full.
+    /// Puts the frozen table in the dense mode if the next node makes it double, or makes its load go above 1/2, and the doubling puts the store over its budget (spec perf/17.6). Then the table takes a load of up to 7/8 (the wide frozen table) before the store is full.
     fn fit_frozen_table(&mut self) {
         let t = &self.exprs.table;
         if self.max_bytes != usize::MAX
             && !t.is_dense()
-            && t.grows_with(t.len() + 1)
+            && (t.grows_with(t.len() + 1) || t.crosses_half(t.len() + 1))
             && self.over_budget(t.bytes())
         {
             self.exprs.table.set_dense();

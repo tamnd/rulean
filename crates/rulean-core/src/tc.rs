@@ -194,6 +194,8 @@ pub struct Builtins {
     pub e_char_of_nat: ExprId,
     pub e_list_cons_char: ExprId,
     pub e_list_nil_char: ExprId,
+    /// Bound variable 1. Engine V uses it as the body of a closure that does not read its variable and gives the first entry of its environment (spec perf/19.6).
+    pub e_bvar1: ExprId,
     /// The binary operations of `reduce_nat` as constants with no levels, in the order of the `NAT_*` indices.
     pub nat_ops: Vec<ExprId>,
     /// The names of the constants of `nat_ops`, in the same order.
@@ -284,6 +286,7 @@ impl Builtins {
         let e_list_cons_char = st.mk_app(cons, e_char);
         let nil = st.mk_const(list_nil, l0);
         let e_list_nil_char = st.mk_app(nil, e_char);
+        let e_bvar1 = st.mk_bvar(1);
         let mut nat_ops = Vec::with_capacity(14);
         let mut nat_op_names = Vec::with_capacity(14);
         nat_op(st, &mut nat_ops, &mut nat_op_names, b"add");
@@ -336,6 +339,7 @@ impl Builtins {
             e_char_of_nat,
             e_list_cons_char,
             e_list_nil_char,
+            e_bvar1,
             nat_ops,
             nat_op_names,
             pin_names,

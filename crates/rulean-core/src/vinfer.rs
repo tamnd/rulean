@@ -212,7 +212,14 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
                 if check {
                     let x = self.v_local(d, dom);
                     let env2 = self.vs.a.push_env(env, x);
-                    self.v_infer(b.body, env2, sub, d + 1, true);
+                    let tb = self.v_infer(b.body, env2, sub, d + 1, true);
+                    // A type of the body with no local cannot have the variable of the lambda, so the pi type does not depend on it. Its codomain is then `tb` for each argument, and an application of the type does not infer the body again (spec perf/19.6).
+                    if !self.vs.bad && tb != VId::NONE && !self.vs.a.is_open(tb) {
+                        let cenv = self.vs.a.push_env(VEnv::NIL, tb);
+                        let one = self.b.e_bvar1;
+                        let clo = self.v_closure(one, cenv, VSub::ID);
+                        return self.vs.a.mk(VNode::Pi(dom, clo));
+                    }
                 }
                 let mut clo = self.v_closure(b.body, env, sub);
                 clo.typed = true;

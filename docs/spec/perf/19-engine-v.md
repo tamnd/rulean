@@ -112,6 +112,8 @@ The type of `App f a1 ... an` uses a pi cursor. When the codomain of a pi value 
 
 The application of a typed closure to a value `w` gives the type of the body with `w` at the head of the environment, in the infer mode. In a comparison of two pi types, both sides get the same canonical local, so the infer memo finds the type that the check mode computed.
 
+In the check mode, the type `tb` of the body of `Lam x A b` is a value. If `tb` has no local, it cannot have the local of `x`, so the codomain is the same value for each argument. Then the type is `Pi(eval A, c)`, where `c` is the closure of `#1` with the environment `[tb]`. The closure does not read its variable, so an application of the type gives `tb` with no new infer of `b`. Without this rule, a nest of N lambdas that are applied to arguments infers each body again for each application, which is O(N²). On the perf test `beta-ladder`, the count of infers decreases from 4.0 M to a small number, and the instructions decrease from 4.98 G to 0.09 G. On `init` and `std` the instructions decrease by 0.6%.
+
 The type of a value (for proof irrelevance, structure eta and the unit-like rule) uses the memo slot of the value. A local has its type in the head. A constant has the type of 19.6. A spine applies the pi type of the head to the arguments.
 
 ## 19.7 Reduction

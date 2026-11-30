@@ -550,8 +550,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
                     i += 1;
                 }
                 if !self.vs.bad {
-                    let sp2 = self.vs.a.spine_append(sp, &self.vs.stk[b..]);
-                    r = self.vs.a.mk(VNode::Neu(h, sp2));
+                    r = self.vs.a.mk_neu(h, sp, &self.vs.stk[b..]);
                 }
                 self.vs.stk.truncate(b);
             } else if let VNode::Lam(_, clo) = self.vs.a.node(r)
@@ -579,8 +578,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             if self.vs.bad {
                 i = n;
             } else if let VNode::Neu(h, sp) = self.vs.a.node(r) {
-                let sp2 = self.vs.a.spine_append(sp, &self.vs.stk[b + i..b + n]);
-                r = self.vs.a.mk(VNode::Neu(h, sp2));
+                r = self.vs.a.mk_neu(h, sp, &self.vs.stk[b + i..b + n]);
                 i = n;
             } else if let VNode::Lam(_, clo) = self.vs.a.node(r)
                 && !clo.typed
@@ -846,10 +844,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         }
         match self.vs.a.node(fw) {
             VNode::Lam(_, clo) => self.v_inst(clo, a),
-            VNode::Neu(h, sp) => {
-                let sp2 = self.vs.a.push_spine(sp, a);
-                self.vs.a.mk(VNode::Neu(h, sp2))
-            }
+            VNode::Neu(h, sp) => self.vs.a.mk_neu(h, sp, &[a]),
             _ => self.v_stop(),
         }
     }

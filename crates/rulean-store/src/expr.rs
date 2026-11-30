@@ -857,6 +857,16 @@ impl<B: Base> Store<B> {
         r
     }
 
+    /// `App(f, a)` without the front cache. The parse uses it: lean4export gives each node once, so the front cache would miss on each line.
+    pub fn mk_app_once(&mut self, f: ExprId, a: ExprId) -> ExprId {
+        let sf = self.side(f);
+        let sa = self.side(a);
+        let h = hash::mix(hash::mix(seed(Kind::App), sf.hash), sa.hash);
+        let range = max32(sf.info & SATURATED, sa.info & SATURATED);
+        let flags = ((sf.info | sa.info) >> 24) as u8;
+        self.intern_expr(Expr::App(f, a), hash::finish(h), pack(range, flags))
+    }
+
     /// Allocates the front cache of `mk_app` if it fits in the memory budget, and gives true if the cache is ready. The cache is only a speed-up, so with a small budget the store works without it.
     #[inline(never)]
     fn app_memo_fits(&mut self) -> bool {

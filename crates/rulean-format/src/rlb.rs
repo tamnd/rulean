@@ -682,7 +682,7 @@ impl Decoder {
                 let f = self.expr(b);
                 let a = self.expr(b);
                 if self.ok() {
-                    id = store.mk_app(f, a);
+                    id = store.mk_app_once(f, a);
                 }
             }
             E_LAM | E_PI => {

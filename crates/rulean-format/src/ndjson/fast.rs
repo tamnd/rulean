@@ -299,7 +299,7 @@ impl Parser {
         let xx = self.fast_expr_ref(&mut c, x);
         let go = c.end(b) && self.fast_free(Record::Expr, k);
         if go {
-            let id = store.mk_app(fx, xx);
+            let id = store.mk_app_once(fx, xx);
             self.fast_set(Record::Expr, k, id.0);
         }
         go

@@ -5,7 +5,7 @@
 //! The steps are: the same handle; the equality cache; `whnf_core` of both sides and the compare of the structure; proof irrelevance; lazy delta, with the side of the larger definitional height first; eta for a lambda and a neutral value; structure eta; the unit-like rule; the `Nat` constructor rules and the `String` literal rule. The cache key is the pair of handles. The locals are canonical, so a cache entry under a local is valid in each context.
 
 use rulean_format::Hints;
-use rulean_store::{Base, Expr, Literal};
+use rulean_store::{Base, Expr, ExprId, Literal};
 
 use crate::pin::PIN_NAT;
 use crate::source::Source;
@@ -69,13 +69,16 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         if self.vs.bad {
             return false;
         }
-        // Two applications of the same regular definition go to lazy delta, which unfolds both sides before it compares the arguments (row O12 of spec 05.7.3).
-        let same_head = self.v_same_regular_head(x, y);
-        if x == y || (!same_head && self.v_eq_struct(x, y, d)) {
+        // Two applications of the same head compare their arguments before lazy delta, as in the official algorithm.
+        if x == y || self.v_eq_struct(x, y, d) {
             return true;
         }
-        // Proof irrelevance, before lazy delta as in engine R, so that two proofs of the same proposition do not unfold.
-        let pi = self.v_proof_irrel(x, y, d);
+        // Proof irrelevance, before lazy delta as in engine R, so that two proofs of the same proposition do not unfold. A value that is not a proof by the form of its declared type skips the two type computations.
+        let pi = if self.v_not_proof(x) {
+            0
+        } else {
+            self.v_proof_irrel(x, y, d)
+        };
         if pi != 0 || self.vs.bad {
             return pi == 1 && !self.vs.bad;
         }
@@ -128,10 +131,6 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
                     c = -1;
                     py = self.v_proj_whnf(y);
                 }
-                // For the same regular head, both sides unfold first. If the unfoldings are not the same value, the arguments are compared, and lazy delta goes on with the unfoldings. On the Arena test `perf/short-circuit-and`, `false && a` and `false && b` both unfold to `false`, and the open terms `a` and `b` are not compared.
-                let x0 = x;
-                let y0 = y;
-                let same = c == 0 && self.v_same_regular_head(x, y);
                 if px != VId::NONE {
                     x = self.v_whnf_core(px);
                 } else if py != VId::NONE {
@@ -146,11 +145,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
                         y = self.v_delta(y, nat);
                     }
                 }
-                if !self.vs.bad
-                    && (x == y
-                        || (same && self.v_eq_struct(x0, y0, d))
-                        || self.v_eq_struct(x, y, d))
-                {
+                if !self.vs.bad && (x == y || self.v_eq_struct(x, y, d)) {
                     found = true;
                     done = true;
                 }
@@ -362,18 +357,81 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         }
     }
 
-    /// True if `a` and `b` are applications of the same regular definition that is not a `Nat` operation. The `Nat` extension evaluates the arguments of a `Nat` operation, so such a pair compares its arguments first.
-    fn v_same_regular_head(&mut self, a: VId, b: VId) -> bool {
-        let c = match (self.vs.a.node(a), self.vs.a.node(b)) {
-            (VNode::Neu(VHead::Const(c1, _), _), VNode::Neu(VHead::Const(c2, _), _))
-                if c1 == c2 =>
-            {
-                c1
+    /// True if the value `v` in weak head normal form without delta is not a proof, from its form and the declared types of the constants only. A false result means "not known". A sort, a pi type and a literal are types or data. An application of a constant `c` to `k` arguments is not a proof if the type of `c` after `k` binders is a sort, or an application of a constant whose type ends in a sort that is not zero for each value of the level parameters. A local with no arguments is not a proof by the same test on its type.
+    fn v_not_proof(&mut self, v: VId) -> bool {
+        match self.vs.a.node(v) {
+            VNode::Sort(_) | VNode::Pi(..) | VNode::Lit(_) | VNode::Big(_) => true,
+            VNode::Neu(VHead::Const(c, _), sp) => {
+                let k = self.vs.a.spine_len(sp);
+                match self.v_strip_pis(c, k) {
+                    Some(r) => self.v_type_term_not_prop(r),
+                    None => false,
+                }
             }
-            _ => return false,
-        };
-        let h = self.v_height(a);
-        h >= 2 && h != u32::MAX && self.nat_op_name_index(c) == self.b.nat_op_names.len()
+            VNode::Neu(VHead::Local(_, ty, _), sp) if sp == VSpine::NIL => {
+                let t = self.vs.a.memo(ty, Slot::Force);
+                let t = if t != VId::NONE { t } else { ty };
+                match self.vs.a.node(t) {
+                    VNode::Sort(_) => true,
+                    VNode::Neu(VHead::Const(c, _), tsp) => {
+                        let k = self.vs.a.spine_len(tsp);
+                        match self.v_strip_pis(c, k) {
+                            Some(r) => self.v_sort_not_zero(r),
+                            None => false,
+                        }
+                    }
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
+    }
+
+    /// True if the term `r`, the type of a value after its arguments, shows that the value is not a proof: `r` is a sort, or `r` is an application of a constant whose type after the arguments of `r` is a sort that is not zero.
+    fn v_type_term_not_prop(&mut self, r: ExprId) -> bool {
+        match self.st.node(r) {
+            Expr::Sort(_) => true,
+            _ => {
+                let h = expr::app_fn(&self.st, r);
+                match self.st.node(h) {
+                    Expr::Const(c, _) => {
+                        let k = expr::app_num_args(&self.st, r) as u32;
+                        match self.v_strip_pis(c, k) {
+                            Some(t) => self.v_sort_not_zero(t),
+                            None => false,
+                        }
+                    }
+                    _ => false,
+                }
+            }
+        }
+    }
+
+    /// True if the term `t` is a sort whose level is not zero for each value of the level parameters.
+    fn v_sort_not_zero(&self, t: ExprId) -> bool {
+        match self.st.node(t) {
+            Expr::Sort(l) => level::is_not_zero(&self.st, l),
+            _ => false,
+        }
+    }
+
+    /// The declared type of the constant `c` after `k` pi binders, or `None` if `c` is unknown or its type has fewer than `k` pi binders at the head.
+    fn v_strip_pis(&mut self, c: rulean_store::NameId, k: u32) -> Option<ExprId> {
+        let s = self.env.find(c);
+        if s == 0 {
+            return None;
+        }
+        let mut t = self.env.at(s).ty;
+        let mut i = 0;
+        let mut ok = true;
+        while ok && i < k {
+            match self.st.node(t) {
+                Expr::Pi(b) => t = b.body,
+                _ => ok = false,
+            }
+            i += 1;
+        }
+        if ok { Some(t) } else { None }
     }
 
     /// One delta step of lazy delta: the `Nat` extension if `nat` is true and it applies, else the unfold of the head. Then `whnf_core`. The `Nat` extension comes only in the step of the side that lazy delta unfolds, as in engine F (`conv_delta`).

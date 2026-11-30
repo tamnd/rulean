@@ -173,7 +173,7 @@ The memory of engine V counts in the budget of `--max-memory`. Engine V does not
 
 ## 19.11 The place in the code
 
-Engine V is in `rulean-core`, in new modules: `vvalue.rs` (the arena, the tables and the memos), `veval.rs`, `vinfer.rs`, `vwhnf.rs`, `vdefeq.rs` and `vcheck.rs`. The checker gets one new field for the arena of engine V. `check_constant_val` and `check_value` call engine V first when the engine is V, in the same way as they call engine F inference today. The CLI gets `--engine V`. The default engine does not change until engine V is faster on the gates of 19.13.
+Engine V is in `rulean-core`, in new modules: `vvalue.rs` (the arena, the tables and the memos), `veval.rs`, `vinfer.rs`, `vwhnf.rs`, `vdefeq.rs` and `vcheck.rs`. The checker gets one new field for the arena of engine V. `check_constant_val` and `check_value` call engine V first when the engine is V, in the same way as they call engine F inference today. The CLI gets `--engine V`. Since step V8, engine V is the first engine of the default `rulean check`, and engine F with engine F for conversion only checks each declaration that engine V declines. `--engine F` and `--engine R` run only that engine. `rulean explain` runs engine V only with `--engine V`, because its trace has the rules of engines R and F.
 
 ## 19.12 Tests
 
@@ -195,6 +195,17 @@ Engine V becomes the default engine of `rulean check` only if all of these are t
 
 The goal of section 18.5 stays: at most 23.7 G on `init`, 36.4 G on `std` and 100.0 G on the perf set. The parse (8.7 G on `init`) must also go to at most 3 G for the goal on `init`, and that is a step after engine V.
 
+The decision of step V8 used these values. The default engine is engine V first, with one thread. The perf set is the minimum of 3 runs interleaved with the old default engine, which costs 158.8 G on the same machine.
+
+| Gate | Measured | Target | Result |
+|---|---|---|---|
+| V-G1 | 225 of 225 Arena tests. `--confirm all`: 0 disagreements on the Arena tests (26551 accepts), `init` (115841 accepts) and `std` (200082 accepts) | as in the gate | pass |
+| V-G2 | 52.05 G | less than 81.0 G | pass |
+| V-G3 | 112.6 G | less than 199.0 G | pass |
+| V-G4 | 96.30 G | less than 144.3 G | pass |
+
+Before the bounded compare of 19.8 step 6, the gates also passed (52.93 G, 140.8 G and 96.09 G), but some perf tests were much slower than with the old default engine, for example `perf/ite-taken-branch` at 8.63 G and not 1.19 G. That broke the rule of 19.14, so V8 waited for the bound. With the bound, the largest costs against the old default engine are 0.5 G on `perf/grind-ring-5` and 0.27 G on `perf/fueled-chain`, and about 0.04 G on very small tests for the tables of engine V. Step V7 looks at these costs.
+
 ## 19.14 The order of the work
 
 | Step | Content | Measure |
@@ -208,4 +219,4 @@ The goal of section 18.5 stays: at most 23.7 G on `init`, 36.4 G on `std` and 10
 | V7 | the profile of `init` with engine V, and the changes that it shows | `init`, `std`, the perf set |
 | V8 | the decision on the default engine with the gates of 19.13 | the gates |
 
-Each step is a PR. A step that makes the default engine slower is not merged. Before V8, engine V runs only with `--engine V`, so the default verdicts and counts do not change.
+Each step is a PR. A step that makes the default engine slower is not merged. Before V8, engine V ran only with `--engine V`, so the default verdicts and counts did not change. V8 makes engine V the first engine of the default `rulean check`. The work count of the report (spec 08.7.4) then includes the work count of engine V.

@@ -44,7 +44,7 @@ pub struct Report {
     pub s_entries: usize,
     /// The slowest declarations of a sequential run, with the time of each in microseconds, the slowest first (at most `SLOWEST`).
     pub slowest: Vec<(String, u64)>,
-    /// The work count of the check: the calls of `enter` of the type checker (spec 08.7.4). With `--threads`, this is the sum over the workers, and it can change from one run to the next.
+    /// The work count of the check: the calls of `enter` of the type checker, and the work count of engine V (`VStats::work`) (spec 08.7.4). With `--threads`, this is the sum over the workers, and it can change from one run to the next.
     pub steps: u64,
     /// The calls of `intern_expr` of the store, with the parse. With `--threads`, this is the sum over the stores of the workers.
     pub interns: u64,

@@ -76,7 +76,14 @@ pub struct MemoryReport {
     pub full_need: usize,
     /// The number of frozen nodes of each kind, in the order of `Kind` (spec perf/17).
     pub frozen_nodes: [usize; rulean_store::KIND_COUNT],
+    /// The frozen nodes before the check of the first declaration: the nodes of the parse.
+    pub frozen_parse: usize,
+    /// The frozen nodes that the checks of the declarations add, for each kind of declaration in the order of `GROWTH_KINDS`. A sequential run only (spec perf/20).
+    pub frozen_growth: [usize; GROWTH_KINDS.len()],
 }
+
+/// The kinds of declaration of `MemoryReport::frozen_growth`.
+pub const GROWTH_KINDS: [&str; 7] = ["axiom", "defn", "thm", "opaque", "quot", "induct", "mutual"];
 
 /// The number of declarations in `slowest`.
 pub const SLOWEST: usize = 10;
@@ -196,7 +203,7 @@ pub fn json(r: &Report) -> String {
     ));
     let m = &r.memory;
     s.push_str(&format!(
-        "  \"memory\": {{ \"budget\": {}, \"checker\": {}, \"exprs\": {}, \"names\": {}, \"strings\": {}, \"levels\": {}, \"nats\": {}, \"tables\": {}, \"scratch\": {}, \"others\": {}, \"full_need\": {}, \"frozen_nodes\": [{}] }},\n",
+        "  \"memory\": {{ \"budget\": {}, \"checker\": {}, \"exprs\": {}, \"names\": {}, \"strings\": {}, \"levels\": {}, \"nats\": {}, \"tables\": {}, \"scratch\": {}, \"others\": {}, \"full_need\": {}, \"frozen_nodes\": [{}], \"frozen_parse\": {}, \"frozen_growth\": {{ {} }} }},\n",
         if m.budget == usize::MAX { "null".to_owned() } else { m.budget.to_string() },
         m.checker,
         m.exprs,
@@ -211,6 +218,13 @@ pub fn json(r: &Report) -> String {
         m.frozen_nodes
             .iter()
             .map(|n| n.to_string())
+            .collect::<Vec<_>>()
+            .join(", "),
+        m.frozen_parse,
+        GROWTH_KINDS
+            .iter()
+            .zip(m.frozen_growth.iter())
+            .map(|(k, n)| format!("\"{k}\": {n}"))
             .collect::<Vec<_>>()
             .join(", ")
     ));
@@ -287,6 +301,7 @@ mod tests {
             "\"quarantine\": [\"U\"]",
             "\"deviations\": [\"D1\"]",
             "\"failed_decl\": null",
+            "\"frozen_growth\": { \"axiom\": 0, \"defn\": 0",
         ] {
             assert!(j.contains(f), "{f} is not in {j}");
         }

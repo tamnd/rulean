@@ -15,7 +15,11 @@ Of the 268.4 M frozen nodes, 228.0 M are `App` nodes, 16.2 M are `Lam` nodes and
 
 ## 20.2 Cause
 
-The checker puts the nodes that it makes in the scratch tier, and it clears the scratch tier after each declaration (spec 04.8). The session copies only 13.2 M nodes into the frozen tier. So almost all frozen nodes are the nodes of the export.
+The checker puts the nodes that it makes in the scratch tier, and it clears the scratch tier after each declaration (spec 04.8). The session copies some scratch nodes into the frozen tier at the end of each declaration, so that its entries stay valid (spec perf/11.16).
+
+An earlier version of this section said that the session copies only 13.2 M nodes. That value came from the count `promoted` of the report, and the count did not include the copies with free variables. These copies are almost all copies. The corpus run 46362659897 (main at a506210) gave these values for the check of Mathlib: 107.0 M nodes from the parse, and a frozen growth of 160.5 M nodes for theorems, 28.5 M nodes for definitions and 7.2 M nodes for inductive types. So the session copies are the largest part of the frozen tier, and the nodes of the export are the second part.
+
+PR #306 corrects the count and limits the copies to 25% of the nodes of the parse (option `--session-copies`). On Init this limit removes 2.0 M of 3.6 M copies, the peak memory goes from 732 MB to 461 MB, and the instructions do not change. The design of 20.5 is still necessary, because the nodes of the export alone are more than the budget of P1.f.
 
 A frozen node costs about 40 bytes:
 

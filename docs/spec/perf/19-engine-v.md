@@ -76,6 +76,8 @@ The hash-cons tables use `rulean_store::Table`. The hash of a node mixes the kin
 
 `apply(f, a)` on a lambda evaluates the body of the closure with `a` at the head of its environment. `apply` on a neutral value adds `a` to the spine. `apply` on another value gets the weak head normal form of `f` first.
 
+An application with more than one argument to a lambda does all the beta steps in one step. If the body of the closure is a lambda term, and so on for `k` lambda terms, then `apply` takes `k` arguments together. It evaluates an argument only if the body of its lambda reads the variable, else the argument is a hole. It pushes the `k` values to the environment of the closure in one step (`push_env_many`, with the same hash as `k` single pushes) and it evaluates only the last body. Thus the `k - 1` lambda values between the steps are not made. On `init`, this change and the pi cursor of 19.6 decrease the evaluations from 19.1 M to 13.5 M and the instructions with `--engine V` from 70.1 G to 61.3 G.
+
 ## 19.5 Pruned environments
 
 A closure keeps only the entries of its environment that its body reads. The mask of a term is the set of the loose bound variables of the term below 64, as a 64-bit word. A term with a loose bound variable at 64 or more keeps its full environment.
@@ -101,6 +103,8 @@ The memo key of `eval` and `infer` also holds the pruned environment of the term
 | `Let x t v b` | the type of `b` with `eval v` at the head of `env`. The check mode tests that the type of `v` is equal to `eval t`. |
 | `Lit` | the constant `Nat` or `String` |
 | `Proj s i e` | the type of the field `i` of the constructor of `s`, with the parameters of the type of `e` and the projections of `e` before `i` |
+
+The type of `App f a1 ... an` uses a pi cursor. When the codomain of a pi value is a pi term, the cursor keeps the term and the argument values that are not yet in an environment, and it goes to the next pi term without a value for the pi type between the arguments. The cursor evaluates a domain only in the check mode, where the domain is compared with the type of the argument. At the end, or at a codomain that is not a pi term, the cursor pushes the argument values in one step and evaluates the term. On `init`, the weak head normal form steps on the types of the arguments decrease from 2.96 M to 0.45 M.
 
 The application of a typed closure to a value `w` gives the type of the body with `w` at the head of the environment, in the infer mode. In a comparison of two pi types, both sides get the same canonical local, so the infer memo finds the type that the check mode computed.
 

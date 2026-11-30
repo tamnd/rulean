@@ -530,17 +530,6 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         }
     }
 
-    /// True if `apply(f, a)` can read `a`: `f` is not a lambda whose body does not read its variable.
-    fn v_reads_arg(&mut self, f: VId) -> bool {
-        if self.vs.bad {
-            return false;
-        }
-        match self.vs.a.node(f) {
-            VNode::Lam(_, clo) => clo.reads,
-            _ => true,
-        }
-    }
-
     /// The value of an argument, a `let` value or a domain. A term that is not an atom becomes a `Susp` node with the pruned environment of the term (spec perf/19.5). Two suspensions of the same term in contexts that agree on the entries that the term reads are then the same value, and the equality finds them without a force.
     /// The value of the application `e`: the head, then the arguments in order. Only the whole application has a memo entry. When the head is a neutral value, the arguments that are left go into its spine in one step.
     fn v_eval_app(&mut self, e: ExprId, env: VEnv, sub: VSub) -> VId {
@@ -565,13 +554,14 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
                     r = self.vs.a.mk(VNode::Neu(h, sp2));
                 }
                 self.vs.stk.truncate(b);
+            } else if let VNode::Lam(_, clo) = self.vs.a.node(r)
+                && !clo.typed
+            {
+                let (v, j) = self.v_beta_terms(clo, &args, i, env, sub);
+                r = v;
+                i = j;
             } else {
-                let va = if self.v_reads_arg(r) {
-                    self.v_eval(args[i], env, sub)
-                } else {
-                    self.vs.stats.skipped_args += 1;
-                    self.vs.a.hole()
-                };
+                let va = self.v_eval(args[i], env, sub);
                 r = self.v_apply(r, va);
                 i += 1;
             }
@@ -592,6 +582,12 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
                 let sp2 = self.vs.a.spine_append(sp, &self.vs.stk[b + i..b + n]);
                 r = self.vs.a.mk(VNode::Neu(h, sp2));
                 i = n;
+            } else if let VNode::Lam(_, clo) = self.vs.a.node(r)
+                && !clo.typed
+            {
+                let (v, j) = self.v_beta_stk(clo, b, i, n);
+                r = v;
+                i = j;
             } else {
                 let a = self.vs.stk[b + i];
                 r = self.v_apply(r, a);
@@ -599,6 +595,92 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             }
         }
         if self.vs.bad { VId::NONE } else { r }
+    }
+
+    /// The number of arguments from `args.len()` that the lambda closure `clo` takes in one step of `v_beta_terms` or `v_beta_stk`, at least 1. The body of `clo` takes one argument, and each lambda at the head of the body takes one more.
+    fn v_beta_count(&self, clo: VClo, avail: usize) -> usize {
+        let mut body = clo.body;
+        let mut k = 1;
+        let mut going = true;
+        while going && k < avail {
+            match self.st.node(body) {
+                Expr::Lam(l) => {
+                    body = l.body;
+                    k += 1;
+                }
+                _ => going = false,
+            }
+        }
+        k
+    }
+
+    /// The body of the lambda closure `clo` after `k` arguments: the body of `clo`, and then the body of each lambda at its head.
+    fn v_beta_body(&self, clo: VClo, k: usize) -> ExprId {
+        let mut body = clo.body;
+        let mut j = 1;
+        while j < k {
+            if let Expr::Lam(l) = self.st.node(body) {
+                body = l.body;
+            }
+            j += 1;
+        }
+        body
+    }
+
+    /// The lambda closure `clo` applied to the values of the terms `args[i..]` in `env`, with the lambdas at the head of its body applied in the same step (spec perf/19.4). No value is made for an inner lambda. The result is the value and the index of the first term that is left. A term that the body does not read is not evaluated.
+    fn v_beta_terms(
+        &mut self,
+        clo: VClo,
+        args: &[ExprId],
+        i: usize,
+        env: VEnv,
+        sub: VSub,
+    ) -> (VId, usize) {
+        let k = self.v_beta_count(clo, args.len() - i);
+        let b = self.vs.stk.len();
+        let mut body = clo.body;
+        let mut reads = clo.reads;
+        let mut j = 0;
+        while j < k && !self.vs.bad {
+            let va = if reads {
+                self.v_eval(args[i + j], env, sub)
+            } else {
+                self.vs.stats.skipped_args += 1;
+                self.vs.a.hole()
+            };
+            self.vs.stk.push(va);
+            j += 1;
+            if j < k
+                && let Expr::Lam(l) = self.st.node(body)
+            {
+                body = l.body;
+                reads = self.v_mask(body) & 1 != 0;
+            }
+        }
+        let r = self.v_beta_end(clo, body, b, b + k);
+        self.vs.stk.truncate(b);
+        (r, i + k)
+    }
+
+    /// The lambda closure `clo` applied to the values `stk[b + i..b + n]`, with the lambdas at the head of its body applied in the same step, as `v_beta_terms`.
+    fn v_beta_stk(&mut self, clo: VClo, b: usize, i: usize, n: usize) -> (VId, usize) {
+        let k = self.v_beta_count(clo, n - i);
+        let body = self.v_beta_body(clo, k);
+        let r = self.v_beta_end(clo, body, b + i, b + i + k);
+        (r, i + k)
+    }
+
+    /// The value of `body` in the environment of `clo` with the values `stk[lo..hi]` pushed on it, the first value first.
+    fn v_beta_end(&mut self, clo: VClo, body: ExprId, lo: usize, hi: usize) -> VId {
+        if self.vs.bad {
+            return VId::NONE;
+        }
+        let env = if self.st.loose_range(body) == 0 {
+            VEnv::NIL
+        } else {
+            self.vs.a.push_env_many(clo.env, &self.vs.stk[lo..hi])
+        };
+        self.v_eval(body, env, clo.sub)
     }
 
     pub(crate) fn v_eval_arg(&mut self, e: ExprId, env: VEnv, sub: VSub) -> VId {

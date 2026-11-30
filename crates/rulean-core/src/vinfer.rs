@@ -56,16 +56,6 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         self.v_infer(clo.body, env, clo.sub, d, false)
     }
 
-    /// The argument for the closure `clo`: the value of `a`, or a hole if the body of `clo` does not read its variable.
-    fn v_arg_for(&mut self, clo: VClo, a: ExprId, env: VEnv, sub: VSub) -> VId {
-        if !clo.reads {
-            self.vs.stats.skipped_args += 1;
-            return self.vs.a.hole();
-        }
-        let r = self.v_eval(a, env, sub);
-        if self.vs.bad { VId::NONE } else { r }
-    }
-
     /// The level of the sort `t` after `v_whnf`, or `None` with engine V stopped.
     pub(crate) fn v_sort_level(&mut self, t: VId) -> Option<LevelId> {
         let w = self.v_whnf(t);
@@ -334,27 +324,155 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
     fn v_infer_app(&mut self, e: ExprId, env: VEnv, sub: VSub, d: u32, check: bool) -> VId {
         let mut args = self.take_vec();
         let f = crate::expr::app_args(&self.st, e, &mut args);
-        let mut t = self.v_infer(f, env, sub, d, check);
-        let n = args.len();
+        let t = self.v_infer(f, env, sub, d, check);
+        let r = self.v_pi_terms(t, &args, env, sub, d, check);
+        self.give_vec(args);
+        r
+    }
+
+    /// The pi type `t` applied to the values of the terms `args` in `env`. A pi type whose codomain is a pi term does not become a value at each argument: the cursor (term, environment, values that wait) follows the pi terms, and only the domains that the check mode compares are evaluated (spec perf/19.6).
+    fn v_pi_terms(
+        &mut self,
+        t: VId,
+        args: &[ExprId],
+        env: VEnv,
+        sub: VSub,
+        d: u32,
+        check: bool,
+    ) -> VId {
+        let b = self.vs.stk.len();
+        let mut cur = PiCursor::NONE;
+        let mut t = t;
         let mut i = 0;
-        while i < n && !self.vs.bad {
+        while i < args.len() && !self.vs.bad {
             let a = args[i];
-            if let Some((dom, clo)) = self.v_pi(t) {
+            let step = self.v_pi_step(&mut cur, t, b, check);
+            if let Some((dom, reads)) = step {
                 if check {
                     let ta = self.v_infer(a, env, sub, d, true);
                     if !self.v_eq(ta, dom, d) {
                         self.v_stop();
                     }
                 }
+                let av = if reads {
+                    self.v_eval(a, env, sub)
+                } else {
+                    self.vs.stats.skipped_args += 1;
+                    self.vs.a.hole()
+                };
                 if !self.vs.bad {
-                    let av = self.v_arg_for(clo, a, env, sub);
-                    t = self.v_inst_any(clo, av, d);
+                    t = self.v_pi_push(&mut cur, t, av, b, d);
                 }
             }
             i += 1;
         }
-        self.give_vec(args);
-        if self.vs.bad { VId::NONE } else { t }
+        let r = self.v_pi_end(cur, t, b);
+        self.vs.stk.truncate(b);
+        r
+    }
+
+    /// The pi type `t` applied to the values `stk[lo..hi]`, as `v_pi_terms` in the infer mode.
+    fn v_pi_vals(&mut self, t: VId, lo: usize, hi: usize, d: u32) -> VId {
+        let b = self.vs.stk.len();
+        let mut cur = PiCursor::NONE;
+        let mut t = t;
+        let mut i = lo;
+        while i < hi && !self.vs.bad {
+            let step = self.v_pi_step(&mut cur, t, b, false);
+            if step.is_some() {
+                let av = self.vs.stk[i];
+                t = self.v_pi_push(&mut cur, t, av, b, d);
+            }
+            i += 1;
+        }
+        let r = self.v_pi_end(cur, t, b);
+        self.vs.stk.truncate(b);
+        r
+    }
+
+    /// The domain of the next step of the pi type of the cursor `cur`, or of `t` if the cursor is off, and true if the codomain reads its variable. In the check mode the domain is a value. Else it is `VId::NONE`. `None` stops engine V.
+    fn v_pi_step(
+        &mut self,
+        cur: &mut PiCursor,
+        t: VId,
+        b: usize,
+        check: bool,
+    ) -> Option<(VId, bool)> {
+        if cur.on
+            && let Expr::Pi(p) = self.st.node(cur.body)
+        {
+            let dom = if check {
+                let e2 = self.vs.a.push_env_many(cur.env, &self.vs.stk[b..]);
+                self.vs.stk.truncate(b);
+                cur.env = e2;
+                self.v_eval_arg(p.dom, e2, cur.sub)
+            } else {
+                VId::NONE
+            };
+            cur.next = p.body;
+            let reads = self.v_mask(p.body) & 1 != 0;
+            return Some((dom, reads));
+        }
+        let tv = if cur.on {
+            let v = self.v_cursor_value(*cur, b);
+            cur.on = false;
+            v
+        } else {
+            t
+        };
+        match self.v_pi(tv) {
+            Some((dom, clo)) => {
+                cur.clo = clo;
+                cur.next = clo.body;
+                cur.from_value = true;
+                Some((dom, clo.reads))
+            }
+            None => None,
+        }
+    }
+
+    /// The step of the cursor `cur` with the value `av` for the variable of the pi type of `v_pi_step`. It gives the type value if the cursor is off after the step.
+    fn v_pi_push(&mut self, cur: &mut PiCursor, t: VId, av: VId, b: usize, d: u32) -> VId {
+        if cur.from_value {
+            cur.from_value = false;
+            let clo = cur.clo;
+            if clo.typed {
+                cur.on = false;
+                return self.v_inst_any(clo, av, d);
+            }
+            cur.on = true;
+            cur.body = clo.body;
+            cur.env = clo.env;
+            cur.sub = clo.sub;
+            self.vs.stk.truncate(b);
+            self.vs.stk.push(av);
+            return t;
+        }
+        cur.body = cur.next;
+        self.vs.stk.push(av);
+        t
+    }
+
+    /// The type value at the end: the value of the cursor, or `t` if the cursor is off.
+    fn v_pi_end(&mut self, cur: PiCursor, t: VId, b: usize) -> VId {
+        if self.vs.bad {
+            return VId::NONE;
+        }
+        if cur.on {
+            return self.v_cursor_value(cur, b);
+        }
+        t
+    }
+
+    /// The value of the body of the cursor `cur` in its environment with the values `stk[b..]` pushed on it. The values are removed from the stack.
+    fn v_cursor_value(&mut self, cur: PiCursor, b: usize) -> VId {
+        let env = if self.st.loose_range(cur.body) == 0 {
+            VEnv::NIL
+        } else {
+            self.vs.a.push_env_many(cur.env, &self.vs.stk[b..])
+        };
+        self.vs.stk.truncate(b);
+        self.v_eval(cur.body, env, cur.sub)
     }
 
     /// True if the type `t` is a proposition: the type of `t` is a sort whose level normalizes to zero. If the type of `t` is not a sort, engine V stops.
@@ -537,16 +655,38 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         }
         let b = self.vs.stk.len();
         let n = self.vs.a.spine_push_args(sp, &mut self.vs.stk);
-        let mut r = t;
-        let mut i = 0;
-        while i < n && !self.vs.bad {
-            if let Some((_, clo)) = self.v_pi(r) {
-                let a = self.vs.stk[b + i];
-                r = self.v_inst_any(clo, a, d);
-            }
-            i += 1;
-        }
+        let r = self.v_pi_vals(t, b, b + n, d);
         self.vs.stk.truncate(b);
-        if self.vs.bad { VId::NONE } else { r }
+        r
     }
+}
+
+/// The state of `v_pi_terms` and `v_pi_vals`. When `on` is true, the type is the value of the pi term `body` in `env` with the values that wait on the stack pushed on it. `next` is the codomain of the step that `v_pi_step` found. If `from_value` is true, that step came from a pi value with the closure `clo`.
+#[derive(Clone, Copy)]
+struct PiCursor {
+    on: bool,
+    from_value: bool,
+    body: ExprId,
+    next: ExprId,
+    env: VEnv,
+    sub: VSub,
+    clo: VClo,
+}
+
+impl PiCursor {
+    const NONE: PiCursor = PiCursor {
+        on: false,
+        from_value: false,
+        body: ExprId(0),
+        next: ExprId(0),
+        env: VEnv::NIL,
+        sub: VSub::ID,
+        clo: VClo {
+            body: ExprId(0),
+            env: VEnv::NIL,
+            sub: VSub::ID,
+            typed: false,
+            reads: false,
+        },
+    };
 }

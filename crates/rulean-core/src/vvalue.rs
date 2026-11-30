@@ -534,6 +534,76 @@ impl VArena {
         self.env_insert(pos, h, raw, start, n)
     }
 
+    /// The environment that `push_env` gives when it pushes `xs[0]`, then `xs[1]` and so on, on `tail`. The last value of `xs` is bound variable 0. The entries of `tail` are copied once, so the cost is the length of the result.
+    pub fn push_env_many(&mut self, tail: VEnv, xs: &[VId]) -> VEnv {
+        let k = xs.len() as u32;
+        if k == 0 {
+            return tail;
+        }
+        if k == 1 {
+            return self.push_env(tail, xs[0]);
+        }
+        let mut raw = self.env_raw_hash(tail);
+        let mut i = 0;
+        while i < xs.len() {
+            raw = hash::mix(raw, xs[i].0);
+            i += 1;
+        }
+        let lt = self.env_len(tail);
+        let n = lt + k;
+        let t = self.env_start(tail);
+        let h = hash::finish(raw);
+        let mut pos = self.env_table.start(h);
+        let mut found = VEnv::NIL;
+        let mut walking = true;
+        while walking {
+            match self.env_table.get(pos) {
+                Probe::Free => walking = false,
+                Probe::Full(h2, x) => {
+                    let e = self.envs[x as usize];
+                    if h2 == h
+                        && e.len == n
+                        && self.env_run_is_rev(e.start, xs)
+                        && self.env_runs_equal(e.start + k, t, lt)
+                    {
+                        found = VEnv(rulean_store::ids::low(x));
+                        walking = false;
+                    } else {
+                        pos = self.env_table.next(pos);
+                    }
+                }
+            }
+        }
+        if found != VEnv::NIL {
+            return found;
+        }
+        let start = self.env_data.len() as u32;
+        let mut j = xs.len();
+        while j > 0 {
+            j -= 1;
+            self.env_data.push(xs[j]);
+        }
+        let mut i = 0;
+        while i < lt {
+            let x = self.env_data[(t + i) as usize];
+            self.env_data.push(x);
+            i += 1;
+        }
+        self.env_insert(pos, h, raw, start, n)
+    }
+
+    /// True if the run at `start` holds the entries `xs` in the reverse order: the last value of `xs` first.
+    fn env_run_is_rev(&self, start: u32, xs: &[VId]) -> bool {
+        let n = xs.len();
+        let mut i = 0;
+        let mut same = true;
+        while same && i < n {
+            same = self.env_data[start as usize + i] == xs[n - 1 - i];
+            i += 1;
+        }
+        same
+    }
+
     /// The environment with the entries `xs`, where `xs[i]` is bound variable `i`.
     pub fn env_of(&mut self, xs: &[VId]) -> VEnv {
         let n = xs.len() as u32;

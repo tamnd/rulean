@@ -123,9 +123,9 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         if self.vs.depth >= crate::veval::V_MAX_DEPTH {
             return self.v_stop();
         }
-        let env = if self.st.is_closed(e) { VEnv::NIL } else { env };
+        let env = self.v_env_of(e, env);
         let ck = if check { self.v_check_key(e) } else { 0 };
-        let slot = eval_slot(e, env, sub);
+        let slot = eval_slot(e, env, sub, self.vs.eval_bits);
         if self.vs.it_v[slot] != u32::MAX
             && self.vs.it_t[slot] == e.0
             && self.vs.it_e[slot] == env.0
@@ -146,6 +146,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
                 && self.vs.it_e[slot] == env.0
                 && self.vs.it_s[slot] == sub.0;
             if check || !same {
+                self.vs.eval_fills += 1;
                 self.vs.it_t[slot] = e.0;
                 self.vs.it_e[slot] = env.0;
                 self.vs.it_s[slot] = sub.0;

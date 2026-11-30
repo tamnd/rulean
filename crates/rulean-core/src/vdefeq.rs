@@ -2,7 +2,7 @@
 //!
 //! `v_eq(a, b, d)` gives true if engine V finds that the values `a` and `b` are definitionally equal at depth `d`. A false result only means that engine V did not find the equality, because engine V only accepts. Engine R then checks the declaration again.
 //!
-//! The steps are: the same handle; the equality cache; `whnf_core` of both sides and the compare of the structure; lazy delta, with the side of the larger definitional height first; eta for a lambda and a neutral value. The cache key is the pair of handles. The locals are canonical, so a cache entry under a local is valid in each context.
+//! The steps are: the same handle; the equality cache; `whnf_core` of both sides and the compare of the structure; proof irrelevance; lazy delta, with the side of the larger definitional height first; eta for a lambda and a neutral value. The cache key is the pair of handles. The locals are canonical, so a cache entry under a local is valid in each context.
 
 use rulean_format::Hints;
 use rulean_store::{Base, Literal};
@@ -34,7 +34,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             return true;
         }
         let (x, y) = if a.0 < b.0 { (a, b) } else { (b, a) };
-        let slot = eq_slot(x, y);
+        let slot = eq_slot(x, y, self.vs.eq_bits);
         if self.vs.eq_r[slot] != 0 && self.vs.eq_a[slot] == x.0 && self.vs.eq_b[slot] == y.0 {
             self.vs.stats.eq_hits += 1;
             return self.vs.eq_r[slot] == 1;
@@ -48,6 +48,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         let r = self.v_eq_core(a, b, d);
         self.vs.depth -= 1;
         if !self.vs.bad {
+            self.vs.eq_fills += 1;
             self.vs.eq_a[slot] = x.0;
             self.vs.eq_b[slot] = y.0;
             self.vs.eq_r[slot] = if r { 1 } else { 2 };
@@ -63,6 +64,11 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         }
         if x == y || self.v_eq_struct(x, y, d) {
             return true;
+        }
+        // Proof irrelevance, before lazy delta as in engine R, so that two proofs of the same proposition do not unfold.
+        let pi = self.v_proof_irrel(x, y, d);
+        if pi != 0 || self.vs.bad {
+            return pi == 1 && !self.vs.bad;
         }
         // Lazy delta: unfold the side with the larger height, or both sides if the heights are the same.
         let mut steps = 0;
@@ -108,6 +114,20 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             return true;
         }
         self.v_eq_eta(x2, y2, d) || self.v_eq_eta(y2, x2, d)
+    }
+
+    /// Proof irrelevance (spec perf/19.8 step 4). It gives 0 if `a` is not a proof. If `a` is a proof, it gives 1 if the types of `a` and `b` are equal, and 2 if not. A proof and a value with a different type are not equal, so 2 is a result and not a stop.
+    fn v_proof_irrel(&mut self, a: VId, b: VId, d: u32) -> u32 {
+        let ta = self.v_type(a, d);
+        if self.vs.bad || !self.v_is_prop(ta, d) {
+            return 0;
+        }
+        let tb = self.v_type(b, d);
+        if !self.vs.bad && self.v_eq(ta, tb, d) {
+            1
+        } else {
+            2
+        }
     }
 
     /// The definitional height of the head of `v` plus 1, for a definition or a theorem that can unfold. 0 if `v` cannot unfold. A theorem and an opaque hint get 1.

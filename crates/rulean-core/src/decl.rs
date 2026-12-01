@@ -90,6 +90,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
 
     /// `check_constant_val`: the name, the level parameters and the type of a constant. The caller has called `begin`. Engine F tries the type check first if the type is deep (spec perf/11.19).
     fn check_constant_val(&mut self, n: NameId, lparams: &[NameId], ty: ExprId) {
+        self.vs.type_level = None;
         self.check_name(n, ty);
         self.check_duplicated_univ_params(lparams, ty);
         self.check_no_fvar(ty);
@@ -142,6 +143,18 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         if f && self.bad() {
             self.f_stats.disagree += 1;
         }
+    }
+
+    /// True if the type `ty` of a theorem is a proposition. If engine V accepted `ty` in `check_constant_val`, the level of its sort gives the answer, and the type is not inferred again. With `--confirm all`, engine R also infers the sort, and a different answer counts as a disagreement.
+    fn thm_type_is_prop(&mut self, ty: ExprId) -> bool {
+        let Some(l) = self.vs.type_level else {
+            return self.is_prop(ty);
+        };
+        let prop = crate::level::normalizes_to_zero(&self.st, l);
+        if self.confirm_all && self.is_prop(ty) != prop {
+            self.vs.stats.disagree += 1;
+        }
+        prop
     }
 
     /// The value check of engine R.
@@ -250,7 +263,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         if self.bad() {
             return self.fault();
         }
-        if !self.is_prop(d.ty) {
+        if !self.thm_type_is_prop(d.ty) {
             if !self.bad() {
                 self.fail(ErrorKind::TheoremNotProp, d.ty);
             }

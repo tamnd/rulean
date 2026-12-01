@@ -211,6 +211,8 @@ pub struct VState {
     pub(crate) env_len: usize,
     /// The `scratch_gen` of the store at the last check. The memos and the values can keep the handles of scratch terms, such as the value of a theorem with the theorem tier. The store does not use a scratch handle again while `scratch_gen` does not change, so a change resets the state (spec perf/19.9).
     pub(crate) scratch_gen: u32,
+    /// The level of the sort of the last type that `v_check_type` accepted. `check_constant_val` clears it before the type check, so it is `None` if engine V did not accept the type of the current constant.
+    pub(crate) type_level: Option<LevelId>,
     pub stats: VStats,
 }
 

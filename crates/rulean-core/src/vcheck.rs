@@ -154,7 +154,16 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         }
         let s = self.v_infer(ty, VEnv::NIL, VSub::ID, 0, true);
         let w = self.v_whnf(s);
-        let ok = !self.vs.bad && matches!(self.vs.a.node(w), VNode::Sort(_));
-        self.v_end(ok)
+        let mut level = None;
+        if !self.vs.bad
+            && let VNode::Sort(l) = self.vs.a.node(w)
+        {
+            level = Some(l);
+        }
+        let ok = self.v_end(level.is_some());
+        if ok {
+            self.vs.type_level = level;
+        }
+        ok
     }
 }

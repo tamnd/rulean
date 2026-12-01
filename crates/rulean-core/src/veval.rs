@@ -58,6 +58,8 @@ pub struct VStats {
     pub mask_walks: u64,
     /// The arguments that were holes because the body does not read them.
     pub skipped_args: u64,
+    /// The arguments that `v_eq_spine` did not compare, because the body of the head does not use them.
+    pub eq_skips: u64,
     /// The resets of the arena.
     pub resets: u64,
     /// The calls of `v_infer` on a term that is not an atom, and the hits of the infer memo.
@@ -90,6 +92,7 @@ impl VStats {
         self.eval_hits += b.eval_hits;
         self.mask_walks += b.mask_walks;
         self.skipped_args += b.skipped_args;
+        self.eq_skips += b.eq_skips;
         self.resets += b.resets;
         self.infers += b.infers;
         self.infer_hits += b.infer_hits;
@@ -217,6 +220,8 @@ pub struct VState {
     pub(crate) scratch_gen: u32,
     /// The level of the sort of the last type that `v_check_type` accepted. `check_constant_val` clears it before the type check, so it is `None` if engine V did not accept the type of the current constant.
     pub(crate) type_level: Option<LevelId>,
+    /// The arguments of a definition that its body uses, at the key (name, number of arguments). Bit `i` is 1 if `v_eq_struct` must compare argument `i` (`v_arg_use`).
+    pub(crate) arg_use: crate::memo::Memo,
     pub stats: VStats,
 }
 
@@ -351,6 +356,7 @@ impl VState {
     pub fn reset(&mut self) {
         self.a.reset();
         self.d.clear();
+        self.arg_use.clear();
         let mut i = 0;
         while i < self.lvl_k.len() {
             self.lvl_k[i] = 0;

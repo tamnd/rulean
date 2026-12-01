@@ -694,7 +694,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             (VNode::Neu(h1, s1), VNode::Neu(h2, s2)) => {
                 self.vs.a.spine_len(s1) == self.vs.a.spine_len(s2)
                     && self.v_eq_head(h1, h2, d)
-                    && self.v_eq_spine(s1, s2, d)
+                    && self.v_eq_args(h1, s1, s2, d)
             }
             (
                 VNode::Lit(Literal::Nat(_)) | VNode::Big(_),
@@ -742,6 +742,20 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
 
     /// The arguments of two spines of the same length, from the last argument to the first.
     fn v_eq_spine(&mut self, s1: VSpine, s2: VSpine, d: u32) -> bool {
+        self.v_eq_spine_mask(s1, s2, d, u32::MAX)
+    }
+
+    /// The arguments of two neutral values with the equal head `h`. If the head is a definition, an argument that the body of the definition does not use is not compared (`v_arg_use`).
+    fn v_eq_args(&mut self, h: VHead, s1: VSpine, s2: VSpine, d: u32) -> bool {
+        let m = match h {
+            VHead::Const(c, ls) => self.v_arg_use(c, ls, self.vs.a.spine_len(s1)),
+            _ => u32::MAX,
+        };
+        self.v_eq_spine_mask(s1, s2, d, m)
+    }
+
+    /// The arguments of two spines of the same length, from the last to the first. Argument `i` is compared only if bit `i` of `m` is 1. An argument at 32 or more is always compared.
+    fn v_eq_spine_mask(&mut self, s1: VSpine, s2: VSpine, d: u32, m: u32) -> bool {
         if s1 == s2 {
             return true;
         }
@@ -749,11 +763,63 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         let mut ok = true;
         while ok && i > 0 {
             i -= 1;
-            let a = self.vs.a.spine_arg(s1, i);
-            let b = self.vs.a.spine_arg(s2, i);
-            ok = self.v_eq(a, b, d);
+            if i >= 32 || (m >> i) & 1 == 1 {
+                let a = self.vs.a.spine_arg(s1, i);
+                let b = self.vs.a.spine_arg(s2, i);
+                ok = self.v_eq(a, b, d);
+            } else {
+                self.vs.stats.eq_skips += 1;
+            }
         }
         ok
+    }
+
+    /// The arguments of `c` applied to `n` arguments that a compare must look at. Bit `i` is 0 if `c` is a definition with the levels `ls` and its body after the first `i + 1` lambdas does not use the bound variable of lambda `i`. Then `c a` and `c b` are equal if the other arguments are equal, because the unfold of each side gives the same term after the beta steps. Each other bit is 1.
+    fn v_arg_use(
+        &mut self,
+        c: rulean_store::NameId,
+        ls: rulean_store::LevelListId,
+        n: usize,
+    ) -> u32 {
+        let s = self.env.find(c);
+        if n == 0 || s == 0 {
+            return u32::MAX;
+        }
+        let info = self.env.at(s);
+        let value = match info.kind {
+            crate::env::ConstKind::Defn { value, .. } => value,
+            _ => return u32::MAX,
+        };
+        if self.st.level_list_items(ls).len() != info.lparams.len() {
+            return u32::MAX;
+        }
+        let key = rulean_store::Raw::from(c.0);
+        let nk = n as rulean_store::Raw;
+        if let Some(r) = self.vs.arg_use.get(key, nk) {
+            return rulean_store::ids::low(r);
+        }
+        let mut e = value;
+        let mut k: u32 = 0;
+        let mut peeling = true;
+        while peeling && (k as usize) < n && k < 32 {
+            match self.st.node(e) {
+                Expr::Lam(b) => {
+                    e = b.body;
+                    k += 1;
+                }
+                _ => peeling = false,
+            }
+        }
+        let mut m: u32 = if k < 32 { u32::MAX << k } else { 0 };
+        let mut i: u32 = 0;
+        while i < k {
+            if expr::has_loose_bvar(&self.st, &mut self.x, e, k - 1 - i) {
+                m |= 1 << i;
+            }
+            i += 1;
+        }
+        self.vs.arg_use.put(key, nk, rulean_store::Raw::from(m));
+        m
     }
 }
 

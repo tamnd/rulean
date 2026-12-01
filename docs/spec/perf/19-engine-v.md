@@ -417,3 +417,52 @@ So rulean builds with PGO:
 PGO changes only the choices of the optimizer, such as the inlining and the order of the blocks. It does not change the meaning of the program, so the tests of the code are tests of the PGO binary. The release workflow runs the tests before the build with the profile.
 
 The counts of the rivals in 18.4 are builds with no PGO. So PGO puts rulean on the same build as the rivals in the Arena, and it does not close the gap of 18.5 by itself.
+
+## 19.19 The profile after PGO
+
+This section gives a callgrind profile of `init` with the default engine order, and the three steps that came from it. The profile run uses `--report`, so it also checks the axioms with engine V (about 1.77 G). Under valgrind, the SHA-256 of the input reread is about 50% of the count, because the profile build does not use the SHA instructions of the CPU. Without it, the count is 47.45 G. The profile is flat, as in 19.15.4:
+
+| Part | Count |
+|---|---|
+| The MurmurHash3 steps of `rulean_store::hash` | 5.01 G, of which about 4 G is in the tables of engine V and in the memos |
+| The bounds checks of the slices | 3.86 G |
+| The entry and the exit of `v_eval` and `v_eval_node` | about 1.3 G |
+
+### 19.19.1 The theorem prop test
+
+The value check of a theorem tests that its type is a proposition. `add_theorem` did this test with engine R, so the type of each theorem was inferred two times: once by engine V in the type check, and once by engine R. Now `v_check_type` keeps the level of the sort that it found, and the test reads this level when engine V accepted the type. With `--confirm all`, engine R also does the test, and a different answer counts as a disagreement. The change gives about 1 G less on `init` and on `std` (#340).
+
+### 19.19.2 The declines of engine V
+
+Engine V gives 28 declarations of `init` and 82 declarations of `std` to engine R. The cause of most of these declines is in `v_eq_core`. The first step compares the two sides as applications with a bound of 2^14 steps (`TRY_WORK`). If the bound stops the compare, the result is false. When neither side can unfold, for example two applications of `Eq`, the lazy delta loop has no step, and the false result goes to the end of `v_eq_core`. Engine R does the same compare with no bound.
+
+A branch did the compare again after the delta loop when the bound had stopped it. The table gives the mean of two runs. Each batch has its own runs of main, and only the counts of one batch are compared.
+
+| Batch | Build | `init` | `std` | Declines of `std` |
+|---|---|---|---|---|
+| 1 | main | 44.86 G | 82.32 G | 82 |
+| 1 | Redo with no bound | 45.51 G | 83.33 G | 32 |
+| 2 | main | 44.70 G | 82.03 G | 82 |
+| 2 | Redo with a bound of 2^18 | 45.24 G | 82.53 G | |
+| 2 | Redo with a bound of 2^16 | 44.87 G | 81.88 G | |
+
+The redo removes 50 declines of `std`, but it gives no gain. On these declarations, engine V uses about the same count as engine R. Also 43 of the redos of `std` stop again at the budget of engine V, so their work is lost. So the declines are not a cause of the gap, and the branch is not merged.
+
+### 19.19.3 The hash of the tables
+
+A key of the caches of engine V (the slots of `veval`), of the value tables (`vvalue`) and of the pair memos (`memo`) is two to four handles. Each lookup compares the full key, so a collision costs one more probe and does not change a result. These tables do not need the full mix of the store hash, which uses two products for each word and a finish step of two more products.
+
+The module `fxhash` gives a step with one product, as in the hash of `rustc` (FxHash): the state turns left by 5 bits, takes the exclusive or with the word, and is multiplied by an odd constant. The high bits of a product depend on each bit of the operands, so a slot that the high bits select reads the state with no finish step. The value tables and the memos use the store table, which selects a slot by the low bits, so they keep one finish step.
+
+Two batches on this machine with one thread give these counts. In batch 2, the perf set is the least of three runs for each test.
+
+| Batch | Build | `init` | `std` | perf set |
+|---|---|---|---|---|
+| 1 | main | 44.76 G | 81.95 G | |
+| 1 | fxhash | 42.04 G | 77.34 G | |
+| 1 | main | 44.77 G | 82.19 G | |
+| 1 | fxhash | 42.38 G | 77.27 G | |
+| 2 | main | 44.84 G | 82.52 G | 105.22 G |
+| 2 | fxhash | 42.29 G | 77.49 G | 104.01 G |
+
+The change gives about 6% on `init` and on `std`, and each verdict of the perf set stays the same. The Arena tests with `--confirm all` give 0 disagreements and the same 17 tests with exit code 2 as main. The store hash stays MurmurHash3 for the terms, because the hash of a term is part of its node (spec 04.2.3).

@@ -160,6 +160,12 @@ pub struct Parser {
     us: Vec<LevelId>,
     /// The end of the last line that the fast path read.
     fast_end: usize,
+    /// The index of the next new expression, for `ie_digits`.
+    ie_next: u64,
+    /// The ASCII digits of `ie_next`, first digit in the low byte, if `ie_next` has at most 7 digits.
+    ie_digits: u64,
+    /// The count of the digits of `ie_digits`, or 0 if `ie_next` has more than 7 digits.
+    ie_len: usize,
 }
 
 impl Default for Parser {
@@ -193,6 +199,9 @@ impl Parser {
             fast_lines: 0,
             us: Vec::new(),
             fast_end: 0,
+            ie_next: 0,
+            ie_digits: u64::from(b'0'),
+            ie_len: 1,
         };
         p.names.slots.push(0);
         p.levels.slots.push(0);

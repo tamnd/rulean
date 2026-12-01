@@ -294,6 +294,86 @@ impl Parser {
         } else {
             t.slots[k as usize] = v;
         }
+        if which == Record::Expr && k == self.ie_next {
+            self.ie_bump();
+        }
+    }
+
+    /// Sets `ie_next` and its digits from the length of the expression table.
+    fn ie_sync(&mut self) {
+        let v = self.exprs.slots.len() as u64;
+        self.ie_next = v;
+        if v >= 10_000_000 {
+            self.ie_len = 0;
+        } else {
+            let mut p: u64 = 1;
+            let mut n: usize = 1;
+            while p * 10 <= v {
+                p *= 10;
+                n += 1;
+            }
+            let mut w: u64 = 0;
+            let mut t = v;
+            let mut i = 0;
+            while i < n {
+                let d = t / p;
+                t -= d * p;
+                w |= (u64::from(b'0') + d) << (8 * i);
+                p /= 10;
+                i += 1;
+            }
+            self.ie_digits = w;
+            self.ie_len = n;
+        }
+    }
+
+    /// Adds 1 to `ie_next` and to its digits. If the count of the digits grows, `ie_sync` makes the digits again.
+    fn ie_bump(&mut self) {
+        self.ie_next += 1;
+        if self.ie_len != 0 {
+            let mut w = self.ie_digits;
+            let mut p = self.ie_len;
+            let mut carry = true;
+            while carry && p > 0 {
+                p -= 1;
+                let sh = 8 * p;
+                if (w >> sh) & 0xFF == u64::from(b'9') {
+                    w -= 9 << sh;
+                } else {
+                    w += 1 << sh;
+                    carry = false;
+                }
+            }
+            if carry {
+                self.ie_sync();
+            } else {
+                self.ie_digits = w;
+            }
+        }
+    }
+
+    /// Reads the index of a new expression, followed by the byte `stop`. The index of an export goes up by one from line to line (spec perf/05.4), so the line usually has the digits of `ie_next`, and one compare of a word reads them. Else `Cur::num` reads the number.
+    fn ie_num(&mut self, c: &mut Cur, b: &[u8], stop: u8) -> u64 {
+        if self.ie_next != self.exprs.slots.len() as u64 {
+            self.ie_sync();
+        }
+        let n = self.ie_len;
+        let mut hit = false;
+        if c.ok && n != 0 && c.i <= b.len() && b.len() - c.i >= 8 {
+            let want = self.ie_digits | u64::from(stop) << (8 * n);
+            let mask = if n == 7 {
+                u64::MAX
+            } else {
+                (1u64 << (8 * (n + 1))) - 1
+            };
+            hit = word(b, c.i) & mask == want;
+        }
+        if hit {
+            c.i += n;
+            self.ie_next
+        } else {
+            c.num(b)
+        }
     }
 
     // Expressions.
@@ -306,7 +386,7 @@ impl Parser {
         c.lit(b, b",\"fn\":");
         let f = c.num(b);
         c.lit(b, b"},\"ie\":");
-        let k = c.num(b);
+        let k = self.ie_num(&mut c, b, b'}');
         c.lit(b, b"}");
         let fx = self.fast_expr_ref(&mut c, f);
         let xx = self.fast_expr_ref(&mut c, x);
@@ -341,7 +421,7 @@ impl Parser {
         c.lit(b, b"{\"forallE\":");
         let (info, n, ty, body) = self.fast_binder(&mut c, b);
         c.lit(b, b",\"ie\":");
-        let k = c.num(b);
+        let k = self.ie_num(&mut c, b, b'}');
         c.lit(b, b"}");
         let go = c.end(b) && self.fast_free(Record::Expr, k);
         if go {
@@ -362,7 +442,7 @@ impl Parser {
             self.fast_levels(&mut c, b);
         }
         c.lit(b, b"]},\"ie\":");
-        let k = c.num(b);
+        let k = self.ie_num(&mut c, b, b'}');
         c.lit(b, b"}");
         let nn = self.fast_name_ref(&mut c, n);
         let go = c.end(b) && self.fast_free(Record::Expr, k);
@@ -394,7 +474,7 @@ impl Parser {
         c.lit(b, b"{\"bvar\":");
         let i = c.num(b);
         c.lit(b, b",\"ie\":");
-        let k = c.num(b);
+        let k = self.ie_num(&mut c, b, b'}');
         c.lit(b, b"}");
         let go = c.end(b) && i <= u32::MAX as u64 && self.fast_free(Record::Expr, k);
         if go {
@@ -408,7 +488,7 @@ impl Parser {
     fn fast_ie(&mut self, store: &mut Store, b: &[u8]) -> bool {
         let mut c = Cur::new(0);
         c.lit(b, b"{\"ie\":");
-        let k = c.num(b);
+        let k = self.ie_num(&mut c, b, b',');
         c.lit(b, b",\"");
         let go = c.ok && c.i + 1 < b.len() && self.fast_free(Record::Expr, k);
         if go {

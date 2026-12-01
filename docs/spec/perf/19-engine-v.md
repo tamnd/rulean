@@ -583,3 +583,62 @@ The gain is about 1.7% on `init` and on `std`. The work count of engine V does n
 | `std` | 67.73 M | 61.60 M (-9.0%) |
 
 Engine V accepts the same 115 844 declarations of `init`. On `std` it accepts 200 104 declarations, and the base accepts 200 106. The compare does not stop engine V. A test build counted each stop inside the compare, and there was none. A different set of memo entries sends two compares to the cut of `TRY_WORK` (19.19.2), so engine R checks these two declarations. With `--confirm all`, `init`, `std` and the 225 Arena tests give 0 disagreements, and each Arena test gives the expected verdict.
+
+## 19.22 The check of a lambda against a pi type
+
+The argument check of `v_pi_terms` infers the type of each argument and compares it with the domain of the pi type. For a lambda argument, the infer makes a pi type with a typed closure (19.6). The compare then evaluates the two codomains under a local, and the typed closure infers the body of the lambda again in the infer mode. The compare with no eval (19.21) cannot end this compare, because a typed closure never matches a closure that is not typed.
+
+The test build checks a lambda argument against the pi type directly. If the whnf of the domain with no delta is a pi type, the check compares the domain of the lambda with the domain of the pi type. Then it checks the body of the lambda under a local against the codomain of the pi type. A body that is a lambda goes through the same check. Another argument uses the infer and the compare as before.
+
+The counts of engine V go down:
+
+| Input | Count | The base (#342) | The check of a lambda |
+|---|---|---|---|
+| `init` | infers | 3 550 106 | 3 224 029 (-9.2%) |
+| `init` | eqs | 1 708 088 | 1 392 924 (-18.5%) |
+| `std` | infers | 6 095 700 | 5 446 517 (-10.6%) |
+| `std` | eqs | 3 347 089 | 2 732 299 (-18.4%) |
+
+The count of evals does not change. The load of this machine was too high for a local count of instructions, so the counts are from callgrind in CI. Callgrind does not run the SHA instructions of the CPU (08), so the table gives each count without the portable `sha256::compress`:
+
+| Input | The base (#342) | The check of a lambda |
+|---|---|---|
+| `init` | 43.93 G | 43.57 G (-0.8%) |
+| `std` | 75.94 G | 75.40 G (-0.7%) |
+
+With `--confirm all`, `init` and `std` give 0 disagreements. The gain is less than 1%, so the change is not merged (M13, #344). The count of eqs goes down by 18%, but the instructions go down by less than 1%, so each compare that the check removes was cheap.
+
+## 19.23 The profile after the compare with no eval
+
+The callgrind profile of `init` on main after #342 has 91.59 G instructions. Of these, 47.66 G are in the portable `sha256::compress`, because the input is hashed during the parse and again by `confirm` (08). The walk of `Axioms::of_expr` uses 1.86 G, and it runs only for the JSON report. The Arena run does not do these two costs on its CPU.
+
+The rest is about 42 G. The parse with the hash-cons of the terms uses about 6.7 G. The check of the declarations uses about 35 G, and engine V uses about 30 G of it. The self cost by file, without the two costs above:
+
+| File | Self cost | Part |
+|---|---|---|
+| `vvalue.rs` (values, environments, spines) | 5.93 G | 13.7% |
+| `veval.rs` (eval, masks, prune) | 5.88 G | 13.6% |
+| `rulean-store` `expr.rs` (node read, intern) | 4.97 G | 11.5% |
+| The bounds checks of the slices | 3.75 G | 8.7% |
+| `Vec` | 2.97 G | 6.9% |
+| `table.rs` (the open address tables) | 2.90 G | 6.7% |
+| The fast NDJSON parse | 2.88 G | 6.7% |
+| `vinfer.rs` | 2.15 G | 5.0% |
+| `fxhash.rs` | 2.10 G | 4.9% |
+| `ids.rs` | 1.30 G | 3.0% |
+
+No function has more than 9% of the self cost. The masks of the terms, the prune of the environments and the test that two environments agree (`v_mask_at`, `v_prune_at`, `v_agree`) use about 4.7 G together. The mask memo has a hit for most calls, so most of this cost is the call, the read of the loose range and the hash, and not the walk.
+
+### 19.23.1 The hash-cons of the neutral values
+
+The counts of the source lines show that about 90% of the calls of `mk_neu` make a new value, and about 60% of the calls of `push_env` find an environment that is in the table. A test build made each neutral value with one or more arguments with no probe of the value table and no entry in it. A local with no arguments stayed in the table, because engine V needs one handle for each local.
+
+| Count of `init` | The base (#342) | No hash-cons of the neutral values with arguments |
+|---|---|---|
+| Instructions (callgrind) | 91.59 G | 114.75 G |
+| evals | 9 448 325 | 16 848 839 |
+| eqs | 1 708 088 | 6 056 285 |
+| unfolds | 1 031 952 | 3 695 929 |
+| Declarations that engine V declines | 28 | 38 |
+
+The hits of the hash-cons are few, but they give the memos of `v_whnf`, `v_eq` and the unfold one entry for two values that two paths made. Without them, engine V does the same work again. So the hash-cons of the values stays, and the change is not merged.

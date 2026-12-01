@@ -24,10 +24,11 @@ on:
         type: string
         default: ""
       engine:
-        description: The engine of rulean check, or parse for rulean check --parse-only
+        description: The engine of rulean check (default is the engine order of a plain check), or parse for rulean check --parse-only
         type: choice
-        default: R
+        default: default
         options:
+          - default
           - R
           - F
           - parse

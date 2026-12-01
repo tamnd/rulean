@@ -703,3 +703,27 @@ With `--confirm all`, `init` and `std` give 0 disagreements, and the 225 Arena t
 The self cost of `v_mask_at` on `init` goes down from about 2.0 G to about 0.7 G, but `Store::expr_mask` uses about 2.1 G, or about 48 instructions for each call. A read of the mask decodes the handle, tests the tier and the base, and does the bounds checks, as a read of a side record does (19.24). This cost is not less than the cost of the probe of the memo that it replaces, because most calls of `v_mask_at` hit the memo. The masks of the new nodes also add cost to `intern_expr` and to the parse. The array adds 8 bytes for each node, or about 49 MB on `init`.
 
 The mask of nano-lean is cheap because a term of nano-lean is a pointer to its fields, so the mask is one load. In the store of 04, each read of a node or a side record costs about 22 instructions (19.24). A cache of a property in the store thus does not make engine V faster when engine V already has a memo of that property. The branch is not merged (M13, #344). The next M13 steps make fewer reads of the store, and do not move a memo into the store.
+
+## 19.27 A parse with no frozen table
+
+The frozen table gives each term of the frozen tier one handle (04). On `init`, the parse does 6.63 M probes of this table, and only 0.19 M of them find a node. The other probes find a free slot, and the parse then puts the new node in that slot. The branch `perf/parse-notable` measures if the parse can skip the table. On the branch, the parse puts each node in the frozen tier with no probe and no put of the frozen table.
+
+A build with counters gives these counts:
+
+| Count | `init` | `std` |
+|---|---|---|
+| Probes of the parse that find a node | 192,673 | 421,539 |
+| Probes in the check that find a frozen node | 49,152 | 209,977 |
+| Probes of the frozen table while the scratch tier is on | 70,090 | 279,840 |
+
+The branch is not correct. With `--confirm all`, `init` and `std` stop with exit code 1, and 104 of the good Arena tests fail with `ExportMismatch` or `BadCtor`. Three parts of the checker need one handle for each term:
+
+1. `expr_equal` (`crates/rulean-core/src/expr.rs`) gives false for two terms with no binder if their handles are not the same (11.17). With two handles for one term, two equal terms are not equal.
+2. The checks of an inductive type, for example `compare_ctor`, compare the types of the export with the types that the checker makes. These checks then fail with `ExportMismatch` or `BadCtor`.
+3. In the check, a term in the scratch tier must have the handle of the same term in the frozen tier. This needs each frozen node in the frozen table, and the 49,152 hits on `init` show that this case occurs.
+
+A parse with a probe only for some nodes does not help. A new node needs the walk to a free slot for its put, and this walk is the same walk as the probe. The parse can only skip the compare of the full node, which is rare because the hash and the kind must agree first.
+
+The counts are from callgrind in CI on main, without the portable `sha256::compress` (08). On `init`, `probe` uses 0.80 G inclusive for 6.63 M calls (1.8% of 43.93 G), and `intern_expr` uses 2.20 G inclusive. The 0.80 G is the limit of the gain of a change of the frozen table in the parse, so the branch is not merged (M13, #344).
+
+The parse uses 6.71 G on `init`. The largest part of the self cost is `Cur::num` (1.64 G for 19.99 M calls), `fast_line` (1.04 G) and the puts and the probes of the tables. The gap to the 3 G of 18.5 is thus in the read of the text and in the work for each node. The table is not the cause.

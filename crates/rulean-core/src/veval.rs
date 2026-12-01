@@ -197,6 +197,8 @@ pub struct VState {
     pub(crate) rdepth: u32,
     /// The unfolds that the check can still do (`V_FUEL`).
     pub(crate) fuel: u32,
+    /// The steps that the running `v_same` call can still do (spec perf/19.21).
+    pub(crate) same_fuel: u32,
     /// The work count at the start of the check, the bound of the check (`V_WORK`), and the bound now, which is lower in `v_try_struct`.
     pub(crate) work_start: u64,
     pub(crate) check_end: u64,

@@ -125,6 +125,8 @@ pub struct Store<B: Base = NoBase> {
     pub(crate) full_need: usize,
     // The front cache of `mk_app` (see `expr::AppMemo`).
     pub(crate) app_memo: expr::AppMemo,
+    /// True while the parse puts the nodes of the export in the frozen tier with no probe of the frozen table (spec perf/19.27).
+    pub(crate) no_table: bool,
     // The bytes of the limbs of the large natural number literals.
     pub(crate) nat_heap: usize,
     // The memory budget of the store in bytes (`--max-memory`, spec 12.3). `usize::MAX` is no budget.
@@ -175,6 +177,7 @@ impl Store {
             exprs: expr::Nodes::new(false),
             scratch: expr::Nodes::new(true),
             use_scratch: false,
+            no_table: false,
             full: self.full,
             full_need: self.full_need,
             app_memo: expr::AppMemo::new(),
@@ -227,6 +230,7 @@ impl<B: Base> Store<B> {
             exprs: expr::Nodes::new(false),
             scratch: expr::Nodes::new(true),
             use_scratch: false,
+            no_table: false,
             full: b.full,
             full_need: b.full_need,
             app_memo: expr::AppMemo::new(),
@@ -266,6 +270,7 @@ impl<B: Base> Store<B> {
             exprs: expr::Nodes::new(false),
             scratch: expr::Nodes::new(true),
             use_scratch: false,
+            no_table: false,
             full: false,
             full_need: 0,
             app_memo: expr::AppMemo::new(),

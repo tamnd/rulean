@@ -387,7 +387,10 @@ pub fn check_reader<R: BufRead>(
         _ => hint,
     };
     store.reserve_exprs(hint);
+    // The export gives one index to each term, so the parse does not use the frozen table (spec perf/19.27).
+    store.set_no_table(true);
     let (parsed, digest, parser) = read_export_with(&mut store, input, plan.as_ref())?;
+    store.set_no_table(false);
     let mut rep = Report {
         input_path: o.input.clone().unwrap_or_default(),
         sha256: hex(&digest),

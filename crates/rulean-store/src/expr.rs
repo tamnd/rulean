@@ -598,6 +598,7 @@ fn push_node(
     info: u32,
     pos: usize,
     off: usize,
+    put: bool,
 ) -> Option<ExprId> {
     let kind = node.kind();
     if off + nodes.count(kind) >= max_index(kind) {
@@ -606,7 +607,9 @@ fn push_node(
         let id = ExprId::new(tier, kind, (off + nodes.count(kind)) as Raw);
         nodes.push(node);
         nodes.sides[kind as usize].push(Side { hash: h, info });
-        nodes.table.put(pos, h, id.0);
+        if put {
+            nodes.table.put(pos, h, id.0);
+        }
         Some(id)
     }
 }
@@ -686,6 +689,11 @@ impl<B: Base> Store<B> {
             self.app_memo.clear();
         }
         self.use_scratch = on;
+    }
+
+    /// Puts the next frozen nodes in the arrays with no probe of the frozen table and no entry in it, if `on` is true. The parse of an export uses this mode, because the export already gives one index to each term (spec perf/19.27).
+    pub fn set_no_table(&mut self, on: bool) {
+        self.no_table = on;
     }
 
     /// True if new nodes go to the scratch tier.
@@ -810,7 +818,9 @@ impl<B: Base> Store<B> {
                 }
             }
             // In the scratch tier a worker needs the walk of its own frozen table only for a hit, so the walk is not done while that table is empty.
-            if !(self.use_scratch && self.exprs.table.is_empty()) {
+            if !(self.use_scratch && self.exprs.table.is_empty())
+                && !(self.no_table && !self.use_scratch)
+            {
                 let (hit, found, pos) = probe(&self.exprs, node, h, off, &mut self.probes);
                 if hit {
                     return ExprId(found);
@@ -819,11 +829,14 @@ impl<B: Base> Store<B> {
             }
         }
         let r = if !self.use_scratch {
-            self.fit_frozen_table();
+            let put = !self.no_table;
+            if put {
+                self.fit_frozen_table();
+            }
             if self.grow_over_budget(Tier::Frozen, node.kind()) {
                 None
             } else {
-                push_node(&mut self.exprs, Tier::Frozen, node, h, info, fpos, off)
+                push_node(&mut self.exprs, Tier::Frozen, node, h, info, fpos, off, put)
             }
         } else {
             let so = self.soff[node.kind() as usize];
@@ -834,7 +847,16 @@ impl<B: Base> Store<B> {
             if self.grow_over_budget(Tier::Scratch, node.kind()) {
                 None
             } else {
-                push_node(&mut self.scratch, Tier::Scratch, node, h, info, pos, so)
+                push_node(
+                    &mut self.scratch,
+                    Tier::Scratch,
+                    node,
+                    h,
+                    info,
+                    pos,
+                    so,
+                    true,
+                )
             }
         };
         match r {

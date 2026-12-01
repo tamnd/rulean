@@ -4,6 +4,22 @@ All changes that a user can see are in this file. The format follows Keep a Chan
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-01
+
+This release closes the milestone M12 (#325). On the PGO build of the Arena entry, `init` uses about 37 G instructions, `std` about 68 G, and the perf set 90.58 G. Each Arena test gives the expected verdict, and `--confirm all` gives 0 disagreements on the Arena tests, `init` and `std`.
+
+### Changed
+
+- The Arena entry and the release binaries use profile-guided optimization (#338).
+- The theorem prop test reads the sort of the engine V type check. Engine R does not infer the type of each theorem a second time. This gives about 1 G instructions less on `init` and on `std` (#340).
+- The tables and the memos of engine V use a hash with one product for each step. The store hash of the terms does not change. This gives about 6% less on `init` and on `std` (#341).
+- Engine V compares two binder bodies by their terms before it evaluates them. The work of engine V goes down by 5.9% on `init` and by 9.0% on `std` (#342).
+
+### Documentation
+
+- The profile workflow profiles the default engine order (#339).
+- The spec has the new sections perf/19.19 (the profile after PGO), perf/19.20 (the root cause of the remaining gap) and perf/19.21 (the compare with no eval) (#341, #342).
+
 ## [0.9.1] - 2026-12-01
 
 ### Changed
@@ -648,7 +664,8 @@ All changes that a user can see are in this file. The format follows Keep a Chan
 - `cargo xtask subset` checks that the core crates stay in the Aeneas subset of spec 10.6. `cargo xtask all` runs it.
 - The core crates declare `#![forbid(unsafe_code)]`.
 
-[Unreleased]: https://github.com/tamnd/rulean/compare/v0.9.1...HEAD
+[Unreleased]: https://github.com/tamnd/rulean/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/tamnd/rulean/compare/v0.9.1...v0.10.0
 [0.9.1]: https://github.com/tamnd/rulean/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/tamnd/rulean/compare/v0.8.16...v0.9.0
 [0.8.16]: https://github.com/tamnd/rulean/compare/v0.8.15...v0.8.16

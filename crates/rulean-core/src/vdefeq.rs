@@ -20,6 +20,9 @@ const DELTA_STEPS: u32 = 10_000;
 /// The work count that one compare of the arguments before an unfold can use (`v_try_struct`).
 const TRY_WORK: u64 = 1 << 14;
 
+/// The largest number of steps that lazy delta unfolds the side of a taken branch (row O8 of spec 05.7.3), as `TAKEN_STEPS` of engine F.
+const TAKEN_STEPS: u32 = 32;
+
 /// The steps of the offset view of one value (row O11 of spec 05.7.3), as `OFFSET_STEPS` of engine F.
 const OFFSET_STEPS: u32 = 16;
 
@@ -98,6 +101,9 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         let mut steps = 0;
         let mut done = false;
         let mut found = false;
+        // The side of a taken branch: -1 unfolds `x`, 1 unfolds `y`, 0 is the order of the heights.
+        let mut lead = 0;
+        let mut taken = 0;
         while !done && !self.vs.bad {
             let hx = self.v_height(x);
             let hy = self.v_height(y);
@@ -120,7 +126,20 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
                 } else {
                     0
                 };
-                if !self.v_same_head(x, y) {
+                // If the side with the smaller height has the other side as an argument, as in `ite c a b =?= a`, that side unfolds first, for at most `TAKEN_STEPS` steps (row O8 of spec 05.7.3). A branch that the condition takes then gives the other side with no unfold of it.
+                let same = self.v_same_head(x, y);
+                if same || taken >= TAKEN_STEPS {
+                    lead = 0;
+                } else if lead == 0 && c > 0 && self.v_spine_holds(x, y) {
+                    lead = -1;
+                } else if lead == 0 && c < 0 && self.v_spine_holds(y, x) {
+                    lead = 1;
+                }
+                if lead != 0 {
+                    c = lead;
+                    taken += 1;
+                }
+                if !same {
                     let wx = self.v_nat_waits(x);
                     let wy = self.v_nat_waits(y);
                     if wx && !wy {
@@ -455,6 +474,24 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             (VNode::Neu(VHead::Const(c1, _), _), VNode::Neu(VHead::Const(c2, _), _)) => c1 == c2,
             _ => false,
         }
+    }
+
+    /// True if an argument of the neutral value `v` is the value `w`, with no evaluation. A suspended argument is read by its forced value if it has one.
+    fn v_spine_holds(&mut self, v: VId, w: VId) -> bool {
+        let sp = match self.vs.a.node(v) {
+            VNode::Neu(_, sp) => sp,
+            _ => return false,
+        };
+        let n = self.vs.a.spine_len(sp);
+        let mut i = 0;
+        let mut found = false;
+        while !found && i < n {
+            let a = self.vs.a.spine_arg(sp, i);
+            let m = self.vs.a.memo(a, Slot::Force);
+            found = a == w || m == w;
+            i += 1;
+        }
+        found
     }
 
     /// True if `v` is an application of a binary `Nat` operation that waits (row O10 of spec 05.7.3): an argument is not a literal without delta, so the `Nat` extension must unfold it. The check evaluates no argument.

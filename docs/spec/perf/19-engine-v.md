@@ -727,3 +727,35 @@ A parse with a probe only for some nodes does not help. A new node needs the wal
 The counts are from callgrind in CI on main, without the portable `sha256::compress` (08). On `init`, `probe` uses 0.80 G inclusive for 6.63 M calls (1.8% of 43.93 G), and `intern_expr` uses 2.20 G inclusive. The 0.80 G is the limit of the gain of a change of the frozen table in the parse, so the branch is not merged (M13, #344).
 
 The parse uses 6.71 G on `init`. The largest part of the self cost is `Cur::num` (1.64 G for 19.99 M calls), `fast_line` (1.04 G) and the puts and the probes of the tables. The gap to the 3 G of 18.5 is thus in the read of the text and in the work for each node. The table is not the cause.
+
+## 19.28 A mask of the arguments that a definition uses
+
+nano-lean compares two neutral values with the same head only on the arguments that the head can use. If the head is a definition, an argument that the body of the definition does not use cannot change the value, so a compare of this argument is not necessary. The branch `perf/eq-arg-use` adds this mask to `v_eq_struct` (`crates/rulean-core/src/vdefeq.rs`). For a definition `c` with `n` arguments, `v_arg_use` peels at most 32 `Lam` nodes of the value of `c`, and sets bit `i` if the body has the bound variable of argument `i`. A memo keeps the mask at the key (`c`, `n`). An argument at a position of 32 or more is always compared.
+
+The mask is sound. With `--confirm all`, `init` and `std` give exit code 0 and 0 disagreements, and the 225 Arena tests give the correct verdict.
+
+The counts are from callgrind in CI, without the portable `sha256::compress` (08):
+
+| Input | main | `perf/eq-arg-use` | Change |
+|---|---|---|---|
+| `init` | 43.93 G | 43.94 G | +0.0% |
+| `std` | 75.94 G | 76.03 G | +0.1% |
+
+The counters of engine V on `init` change by less than 1%:
+
+| Counter | main | `perf/eq-arg-use` |
+|---|---|---|
+| eqs | 1,708,088 | 1,692,864 |
+| eq_hits | 1,501,949 | 1,476,488 |
+| evals | 9,448,325 | 9,441,335 |
+| unfolds | 1,031,952 | 1,033,019 |
+| work (sum of the 7 counters of 19.20) | 36,198,884 | 36,145,833 |
+
+The mask gives no gain, because it removes only 0.15% of the work. On `init`, the compare of the arguments of two neutral values runs 855,431 times and calls `v_eq` 886,424 times. The mask is thus applied to a small part of the work. Also, the hash-cons of the values (19.3) gives one handle for equal values, so most of the arguments that the mask skips are equal handles, and `v_eq` gives true for them at the first test.
+
+Two other counts from the branch `exp/count-try` show where the work of the compare is not:
+
+1. The session of engine V restarts 1 time on `init` and 3 times on `std`. Thus the session keeps its memos across the declarations, as the session of nano-lean does.
+2. The structural tries that fail use 0.27 M of 36.20 M work steps on `init` (0.7%) and 1.31 M of 61.67 M on `std` (2.1%). The tries that succeed use 9.70 M and 17.62 M. Thus a better choice of when to try the structural compare cannot give a large gain.
+
+The branch is not merged (M13, #344).

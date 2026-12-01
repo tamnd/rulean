@@ -6,12 +6,13 @@
 //!
 //! The memory of engine V counts in the budget of `--max-memory` (spec perf/19.10). Engine V does not start a check when the budget does not have `V_SESSION_BYTES` free, and engine V releases all its memory when a check ends above the budget. Thus engine V never causes a memory limit error: engine R then checks the declaration in the memory that engine V released.
 
-use rulean_store::{Base, ExprId};
+use alloc::vec::Vec;
+use rulean_store::{Base, Expr, ExprId};
 
 use crate::source::Source;
 use crate::tc::Checker;
 use crate::veval::{V_FUEL, V_WORK, VState};
-use crate::vvalue::{VEnv, VNode, VSub};
+use crate::vvalue::{VEnv, VId, VNode, VSub};
 
 /// The live size of the arena of engine V above which the next declaration resets it. The memo arrays have a fixed largest size, so they do not count.
 pub const V_SESSION_BYTES: usize = 512 << 20;
@@ -92,13 +93,57 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
     }
 
     /// The value check of a declaration with engine V: the type of `value` is equal to `ty`. The type `ty` is checked before.
+    ///
+    /// The check peels each lambda of `value` together with the pi of `ty` at the same place (spec perf/19.17). Both binders get one local, with the domain of the lambda as its type. A lambda domain that is the same term as the pi domain is not checked again, because the type check of `ty` checked it in the same context. A different domain is checked, and it is compared with the pi domain at the end. Then only the body of `value` is inferred, and its type is compared with the body of `ty`.
     pub fn v_check_value(&mut self, value: ExprId, ty: ExprId) -> bool {
         if !self.v_begin() {
             return self.v_end(false);
         }
-        let tv = self.v_infer(value, VEnv::NIL, VSub::ID, 0, true);
-        let t = self.v_eval(ty, VEnv::NIL, VSub::ID);
-        let ok = !self.vs.bad && self.v_eq(tv, t, 0);
+        let mut doms: Vec<(VId, VEnv, ExprId, u32)> = Vec::new();
+        let mut env = VEnv::NIL;
+        let mut v = value;
+        let mut t = ty;
+        let mut d = 0;
+        let mut peeling = true;
+        while peeling && !self.vs.bad {
+            match (self.st.node(v), self.st.node(t)) {
+                (Expr::Lam(a), Expr::Pi(b)) => {
+                    if a.dom != b.dom {
+                        let s = self.v_infer(a.dom, env, VSub::ID, d, true);
+                        if self.v_sort_level(s).is_none() {
+                            self.v_stop();
+                        }
+                    }
+                    let dom = self.v_eval_arg(a.dom, env, VSub::ID);
+                    if a.dom != b.dom {
+                        doms.push((dom, env, b.dom, d));
+                    }
+                    let x = self.v_local(d, dom);
+                    env = self.vs.a.push_env(env, x);
+                    v = a.body;
+                    t = b.body;
+                    d += 1;
+                }
+                _ => peeling = false,
+            }
+        }
+        let tv = if self.vs.bad {
+            VId::NONE
+        } else {
+            self.v_infer(v, env, VSub::ID, d, true)
+        };
+        let mut ok = !self.vs.bad;
+        let mut i = 0;
+        while ok && i < doms.len() {
+            let (dom, e, b, k) = doms[i];
+            let db = self.v_eval(b, e, VSub::ID);
+            ok = !self.vs.bad && self.v_eq(dom, db, k);
+            i += 1;
+        }
+        if ok {
+            let tt = self.v_eval(t, env, VSub::ID);
+            ok = !self.vs.bad && self.v_eq(tv, tt, d);
+        }
         self.v_end(ok)
     }
 

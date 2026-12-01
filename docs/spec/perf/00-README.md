@@ -28,7 +28,7 @@ rulean must be at least 10 times faster than each popular Lean 4 kernel on the s
 | 16-memory-measure.md | the cause of the second memory failure of Mathlib, and the measure of the frozen tier by the lengths of its arrays |
 | 17-handle-codes.md | the cause of the third failure of Mathlib, and the 6 free codes of the kind field of a handle as more blocks of `App` |
 | 18-rival-bench.md | a benchmark of rulean and 7 other kernels on the same machine, the local targets, and the gap to the goal |
-| 19-engine-v.md | engine V, which checks with shared values, pruned environments and memos in the values, its gates, the order of the work, and the measures of the long computations |
+| 19-engine-v.md | engine V, which checks with shared values, pruned environments and memos in the values, its gates, the order of the work, the measures of the long computations and the peel of the value check |
 | 20-export-memory.md | the cause of the fourth memory failure of Mathlib, the cost of each export node, and the theorem tier that releases the values of theorems |
 
 ## Rules for this part

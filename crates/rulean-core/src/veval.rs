@@ -76,6 +76,10 @@ pub struct VStats {
     pub fuel_stops: u64,
     /// The compares of the arguments before an unfold that stopped and gave false (`v_try_struct`).
     pub try_stops: u64,
+    pub try_outer: u64,
+    pub try_fail: u64,
+    pub try_ok_work: u64,
+    pub try_fail_work: u64,
     /// The derived rules that engine V made, and their fires (spec perf/21). Each fire also counts as an unfold.
     pub rules: u64,
     pub fires: u64,
@@ -101,6 +105,10 @@ impl VStats {
         self.unfolds += b.unfolds;
         self.fuel_stops += b.fuel_stops;
         self.try_stops += b.try_stops;
+        self.try_outer += b.try_outer;
+        self.try_fail += b.try_fail;
+        self.try_ok_work += b.try_ok_work;
+        self.try_fail_work += b.try_fail_work;
         self.rules += b.rules;
         self.fires += b.fires;
         if b.work_hi > self.work_hi {
@@ -217,6 +225,7 @@ pub struct VState {
     pub(crate) scratch_gen: u32,
     /// The level of the sort of the last type that `v_check_type` accepted. `check_constant_val` clears it before the type check, so it is `None` if engine V did not accept the type of the current constant.
     pub(crate) type_level: Option<LevelId>,
+    pub(crate) try_nest: u32,
     pub stats: VStats,
 }
 

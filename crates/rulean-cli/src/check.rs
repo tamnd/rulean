@@ -552,6 +552,28 @@ fn check_sequential(
     }
     rep.f_stats = c.f_stats;
     rep.v_stats = c.vs.stats;
+    {
+        let v = &c.vs.stats;
+        eprintln!(
+            "TRYCOUNT work {} evals {} eval_hits {} infers {} infer_hits {} eqs {} eq_hits {} unfolds {} resets {} try_outer {} try_fail {} try_ok_work {} try_fail_work {} try_stops {} accepted {} declined {}",
+            v.work(),
+            v.evals,
+            v.eval_hits,
+            v.infers,
+            v.infer_hits,
+            v.eqs,
+            v.eq_hits,
+            v.unfolds,
+            v.resets,
+            v.try_outer,
+            v.try_fail,
+            v.try_ok_work,
+            v.try_fail_work,
+            v.try_stops,
+            v.accepted,
+            v.declined
+        );
+    }
     rep.steps = c.steps + c.vs.stats.work();
     rep.interns = c.st.interns();
     rep.probes = c.st.probe_stats();

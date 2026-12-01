@@ -660,6 +660,25 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
 
     /// `v_eq_struct` before an unfold, with a work count of at most `TRY_WORK`. If a side can unfold, this compare is a guess: if it fails, the unfold finds the equality. So a stop of engine V on this bound gives false, and the check goes on. The work of the compare counts in the work of the check, so each check still ends. Without this bound, the compare of `eqA 600 x y` and `Nat.beq x y` in `false && _` on the Arena test `perf/short-circuit-and` uses the full budget, and engine V declines.
     fn v_try_struct(&mut self, a: VId, b: VId, d: u32) -> bool {
+        let outer = self.vs.try_nest == 0;
+        self.vs.try_nest += 1;
+        let w0 = self.vs.stats.work();
+        let r = self.v_try_struct_in(a, b, d);
+        self.vs.try_nest -= 1;
+        if outer {
+            let w = self.vs.stats.work() - w0;
+            self.vs.stats.try_outer += 1;
+            if r {
+                self.vs.stats.try_ok_work += w;
+            } else {
+                self.vs.stats.try_fail += 1;
+                self.vs.stats.try_fail_work += w;
+            }
+        }
+        r
+    }
+
+    fn v_try_struct_in(&mut self, a: VId, b: VId, d: u32) -> bool {
         let end = self.vs.work_end;
         let cap = self.vs.stats.work() + TRY_WORK;
         if cap < end {

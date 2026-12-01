@@ -775,12 +775,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
     }
 
     /// The arguments of `c` applied to `n` arguments that a compare must look at. Bit `i` is 0 if `c` is a definition with the levels `ls` and its body after the first `i + 1` lambdas does not use the bound variable of lambda `i`. Then `c a` and `c b` are equal if the other arguments are equal, because the unfold of each side gives the same term after the beta steps. Each other bit is 1.
-    fn v_arg_use(
-        &mut self,
-        c: rulean_store::NameId,
-        ls: rulean_store::LevelListId,
-        n: usize,
-    ) -> u32 {
+    fn v_arg_use(&mut self, c: rulean_store::NameId, ls: rulean_store::LevelListId, n: u32) -> u32 {
         let s = self.env.find(c);
         if n == 0 || s == 0 {
             return u32::MAX;
@@ -794,14 +789,14 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             return u32::MAX;
         }
         let key = rulean_store::Raw::from(c.0);
-        let nk = n as rulean_store::Raw;
+        let nk = rulean_store::Raw::from(n);
         if let Some(r) = self.vs.arg_use.get(key, nk) {
             return rulean_store::ids::low(r);
         }
         let mut e = value;
         let mut k: u32 = 0;
         let mut peeling = true;
-        while peeling && (k as usize) < n && k < 32 {
+        while peeling && k < n && k < 32 {
             match self.st.node(e) {
                 Expr::Lam(b) => {
                     e = b.body;

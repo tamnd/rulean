@@ -642,3 +642,20 @@ The counts of the source lines show that about 90% of the calls of `mk_neu` make
 | Declarations that engine V declines | 28 | 38 |
 
 The hits of the hash-cons are few, but they give the memos of `v_whnf`, `v_eq` and the unfold one entry for two values that two paths made. Without them, engine V does the same work again. So the hash-cons of the values stays, and the change is not merged.
+
+## 19.24 The fixed-field layout of the term nodes
+
+The M13 plan (#344) asks if a node layout with fixed fields can remove a structural cost. In the store of 04, a read of a node gives the kind from the handle, reads the per-kind array and decodes the side fields (`get_id` and `side_id`). The 19.23 profile gives about 2.5 G to this decode on `init`, so engine V does about 110 M node reads.
+
+A microbenchmark measures the gain before the change. It parses `init`, lists the 6 137 092 frozen nodes and shuffles them. For each node, it reads the node and the loose range of each child and reads each child. The walk does 152 313 120 reads. The "store" mode reads the store of 04. The "flat" mode copies each node into one `Vec<Expr>` with dense child handles and one `Vec<u32>` of loose ranges, then drops the store and does the same walk. An `Expr` has 20 bytes. The counts are instructions on this machine, two runs each:
+
+| Mode | Run 1 | Run 2 |
+|---|---|---|
+| Parse only | 9.71 G | |
+| Parse and flat copy | 10.21 G | |
+| Store walk | 13.01 G | 13.18 G |
+| Flat walk | 12.72 G | 12.98 G |
+
+The store walk uses about 3.39 G, or about 22 instructions for each read. The flat walk uses about 2.64 G, or about 17 instructions for each read. The difference between the two runs of one mode is about 0.2 G, so the result is approximate.
+
+The fixed layout removes about 5 instructions for each read. With about 110 M reads, the gain on `init` is about 0.55 G, or about 1.3% of the 42 G of 19.23. The change touches the store, the pack format, the FFI, the App blocks and the handles, and it adds about 40 MB of memory on `init` for the 20-byte nodes. The gain is near the error of the microbenchmark and the change is large, so the layout of 04 does not change. A read of a node costs about 22 instructions, and most of this cost is the bounds checks, the tier test and the kind match, not the decode. The next M13 steps make fewer reads, and do not make each read cheaper.

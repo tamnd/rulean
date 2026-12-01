@@ -48,6 +48,7 @@ pub mod trace;
 pub mod value;
 pub mod vcheck;
 pub mod vdefeq;
+pub mod vderive;
 pub mod veval;
 pub mod vinfer;
 pub mod vreduce;

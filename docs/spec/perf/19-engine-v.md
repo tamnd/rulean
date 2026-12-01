@@ -284,3 +284,67 @@ The goal of 18.5 stays open. The next steps go to the larger parts of the cost:
 - The parse is 8.3 G of `init`, against 2.6 G for the import of nano-lean. The hash-cons of the export nodes (`mk_app_once` and `probe`) is 42% of the parse time.
 - The axioms of the report walk each declaration again, and a shared subterm is walked once for each declaration.
 - The structural compares of the check mode are 32% of the work of engine V. A compare that knows that the two values come from the same term in agreeing environments can stop early.
+
+## 19.16 The long computations
+
+Section 19.15 is about `init`, where most declarations are short. The perf set (spec 18.3) has a different profile: a small number of tests do a long computation, and these tests use most of the instructions. This section gives the measures of these tests after #326 and #329, and the designs that were measured for them.
+
+### 19.16.1 The tests that use the most instructions
+
+The table gives the instructions of one thread, the least of 3 runs, at main after #329.
+
+| Test | rulean | nano-lean |
+|---|---|---|
+| `magma-list-deep-n36` | 27.37 G | 2.88 G |
+| `short-circuit-and-bad` | 22.80 G | 1.18 G |
+| `gf3-matrix-product` | 17.31 G | 7.62 G |
+| `magma-list-pair-n21` | 10.06 G | 14.53 G |
+| `grind-ring-5` | 5.79 G | 1.39 G |
+
+The first three tests use 67.5 G of the 106.85 G of the perf set. The other tests are near nano-lean or faster. In each test of the table, engine V declines the main declaration at its work bound, and engine F does the check. In the magma tests, engine G computes the closed `decide`.
+
+### 19.16.2 The final reject
+
+A bad test fails at the final compare of the declaration. If engine V can give a sure false there, engine V can reject the declaration with no work of engine R. The design counts each step of the compare that is not sure (a work bound, a fuel stop, or a constant that stays folded because its value is not loaded), and it gives a reject only if no such step happened.
+
+The measure is negative. With one pass, the reject never fires on the bad tests of the perf set, because each final compare stops at a bound. With a second pass that has no bound, the reject fires, but the bad tests use more instructions than engine R alone. A bad test of the perf set needs the full computation to give false, so a cheap sure false does not exist for it. The design is not merged.
+
+The work found one rule that helps with no cost: row O8 of spec 05.7.3 (the taken branch) in the lazy delta of engine V (#329). `ite-taken-branch` goes from 1.08 G to 0.67 G, and `gf3-matrix-product` goes from 18.15 G to 17.31 G.
+
+### 19.16.3 The cost of one step
+
+The magma tests look up an entry of a `List Nat` with `List.get!Internal`, which is a structural recursion through `List.brecOn`. One step of the lookup is one iota step of `List.rec` and one of `Nat.rec`.
+
+A count in a local build on `magma-list-deep-n21` gives these numbers.
+
+| Engine | Lookups | List steps | Steps of the engine | Instructions for each list step |
+|---|---|---|---|---|
+| G (in the default check) | 1766 | 380204 | 12.3 M machine steps | about 7 k |
+| V with no bound | 903 | 63105 | 1.87 M evals, 267 k unfolds | about 70 k |
+
+Engine V does fewer lookups and fewer list steps, because its values are hash-consed: an equal operation is computed once. The low count of list steps for each lookup (70 against 215) shows that some `below` values of a suffix of the list are shared between lookups. But each eval of engine V uses about 2500 instructions. On this test, 52% of the evals are lambda terms (the alternatives of the matchers and the minor premises), and each one prunes its environment and hash-conses the closure. The self time of engine V on `magma-list-deep-n36` is about 30% in the hash-cons (`mk_neu`, `mk`, the table inserts) and about 36% in the environments (`push_env`, `push_env_many`, `env_of`, `v_prune_at`, `v_mask_at`, `v_agree`).
+
+Engine G does each step with no hash and no prune, but it does no sharing across lookups, so it does 215 list steps for each lookup.
+
+nano-lean has the same method as engine V (spec 18.4): pruned environments, hash-consed values and eager arguments of a neutral head. So the factor of about 10 on these tests is not a different algorithm. It is the cost of each eval, together with the number of evals.
+
+### 19.16.4 The parse
+
+The parse is the largest single part of `init` and `std` that engine V does not touch.
+
+| Input | Parse only | Full check | Share |
+|---|---|---|---|
+| `init` | 8.39 G | about 48.5 G | 17% |
+| `std` | 13.95 G | about 88.3 G | 16% |
+
+The import of nano-lean uses 2.56 G on `init`. On `std`, the self time of the parse is about 40% in the JSON scan (`Parser::line`, `Cur::num`), about 35% in the hash-cons of the nodes (`mk_app_once`, `probe`, `intern_expr`, `push_node`) and about 11% in the SHA-256 of the input, on the hash thread. The export has one line for each node, and the store has the same count of nodes on `init` (6137092). So the probe of the parse finds no equal node, and it only puts each node into the table for the terms that the check makes later.
+
+### 19.16.5 The next designs
+
+These designs come from the measures above. None of them is measured yet.
+
+1. A lambda value that an iota step or a beta step uses at once does not need a hash-cons and a pruned environment. Engine V can keep such a value as a plain closure with the environment of the eval, and hash-cons it only when a compare or a memo key needs its handle.
+2. Engine G can keep the result of an iota step of a recursor on a closed major premise, so that the `below` values of a list are shared between lookups, as in engine V. Then engine G does the same count of list steps as engine V at about one tenth of the cost of each step.
+3. The parse can put the nodes into the table in one pass after the last line, or only when the check makes its first term, because the probe of the parse finds no equal node.
+
+Each design is a PR with the measures of the perf set, `init` and `std`. A design that does not make the default engine faster is not merged.

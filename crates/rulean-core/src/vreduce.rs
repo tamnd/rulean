@@ -83,7 +83,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         let induct = self.major_induct(slot, r.major_idx);
         // The K rule comes first, as `to_cnstr_when_K` of engine R: a major premise whose type is the type of the nullary constructor becomes the constructor.
         let mut major = VId::NONE;
-        if r.k {
+        if r.k && !(self.vs.d.deriving && self.vs.a.is_open(m0)) {
             major = self.v_k_major(induct, r.nparams, m0);
         }
         if major == VId::NONE {
@@ -212,7 +212,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             VNode::Neu(..) => {}
             _ => return m,
         }
-        if !self.v_struct_like(induct) {
+        if !self.v_struct_like(induct) || (self.vs.d.deriving && self.vs.a.is_open(m)) {
             return m;
         }
         let t = self.v_type(m, V_TYPE_DEPTH);
@@ -346,7 +346,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
     }
 
     /// The value of the literal `v`.
-    fn v_nat_lit(&mut self, v: Nat) -> VId {
+    pub(crate) fn v_nat_lit(&mut self, v: Nat) -> VId {
         if v.limb_count() > BIG_LIMBS {
             return self.vs.a.big(v);
         }

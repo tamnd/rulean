@@ -30,6 +30,7 @@ rulean must be at least 10 times faster than each popular Lean 4 kernel on the s
 | 18-rival-bench.md | a benchmark of rulean and 7 other kernels on the same machine, the local targets, and the gap to the goal |
 | 19-engine-v.md | engine V, which checks with shared values, pruned environments and memos in the values, its gates, the order of the work, and the measures of the long computations |
 | 20-export-memory.md | the cause of the fourth memory failure of Mathlib, the cost of each export node, and the theorem tier that releases the values of theorems |
+| 21-derived-rules.md | the derived rules of engine V, which replace the unfold of a hot definition with a tree of constructor tests and templates |
 
 ## Rules for this part
 

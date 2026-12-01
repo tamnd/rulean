@@ -5,6 +5,7 @@
 //! The steps are: the same handle; the equality cache; `whnf_core` of both sides and the compare of the structure; proof irrelevance; lazy delta, with the side of the larger definitional height first; eta for a lambda and a neutral value; structure eta; the unit-like rule; the `Nat` constructor rules and the `String` literal rule. The cache key is the pair of handles. The locals are canonical, so a cache entry under a local is valid in each context.
 
 use rulean_format::Hints;
+use rulean_nat::Nat;
 use rulean_store::{Base, Expr, ExprId, Literal};
 
 use crate::pin::PIN_NAT;
@@ -577,15 +578,24 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             Some(x) => x,
             None => return false,
         };
-        let ctor = match self.vs.a.node(b) {
-            VNode::Neu(VHead::Const(c, _), _) => c == self.b.nat_zero || c == self.b.nat_succ,
-            _ => false,
+        // The literal is compared with the argument of `Nat.succ` directly. A compare of the constructor form `Nat.succ (n - 1)` with `b` does not end when `b` is `Nat.zero`: `v_whnf_core` folds the constructor form back into the literal `n`, and the compare comes back here with the same two values until the depth limit.
+        let (c, sp) = match self.vs.a.node(b) {
+            VNode::Neu(VHead::Const(c, _), sp) => (c, sp),
+            _ => return false,
         };
-        if !ctor {
+        let n = self.vs.a.spine_len(sp);
+        let zero = Nat::zero();
+        let is_zero = self.v_nat_ref(x, &zero).is_zero();
+        if c == self.b.nat_zero && n == 0 {
+            return is_zero;
+        }
+        if c != self.b.nat_succ || n != 1 || is_zero {
             return false;
         }
-        let c = self.v_nat_ctor(x);
-        !self.vs.bad && self.v_eq(c, b, d)
+        let p = self.v_nat_ref(x, &zero).sub(&Nat::from_u64(1));
+        let pv = self.v_nat_lit(p);
+        let y = self.vs.a.spine_arg(sp, 0);
+        !self.vs.bad && self.v_eq(pv, y, d)
     }
 
     /// Structure eta (`try_eta_struct_core`): `b` is a full application of the constructor of a structure, `a` has the same type, and each projection of `a` is equal to the field of `b`.

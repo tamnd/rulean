@@ -205,6 +205,9 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             if nv != VId::NONE {
                 w = nv;
                 going = false;
+            } else if self.v_nat_folded(w) {
+                // A derivation keeps an open `Nat` operation folded (spec perf/21).
+                going = false;
             } else {
                 going = self.v_delta_step(&mut w);
             }
@@ -216,8 +219,16 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         w
     }
 
-    /// One delta step of `v_whnf` on `w`, or the projection of a structure that reduces with delta. False if no step applies.
+    /// One delta step of `v_whnf` on `w`, or the projection of a structure that reduces with delta. False if no step applies. The derived rule of the head comes first (spec perf/21), and the unfold is the step when no rule fires.
     fn v_delta_step(&mut self, w: &mut VId) -> bool {
+        let f = self.v_rule(*w);
+        if f != VId::NONE {
+            *w = self.v_whnf_core(f);
+            return true;
+        }
+        if self.vs.bad {
+            return false;
+        }
         let u = self.v_unfold(*w);
         if u != VId::NONE {
             *w = self.v_whnf_core(u);

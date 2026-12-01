@@ -355,11 +355,8 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             let a = args[i];
             let step = self.v_pi_step(&mut cur, t, b, check);
             if let Some((dom, reads)) = step {
-                if check {
-                    let ta = self.v_infer(a, env, sub, d, true);
-                    if !self.v_eq(ta, dom, d) {
-                        self.v_stop();
-                    }
+                if check && !self.v_check_arg(a, env, sub, d, dom) {
+                    self.v_stop();
                 }
                 let av = if reads {
                     self.v_eval(a, env, sub)
@@ -376,6 +373,54 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         let r = self.v_pi_end(cur, t, b);
         self.vs.stk.truncate(b);
         r
+    }
+
+    /// True if the term `a` in `env` has the type `ty` at depth `d`. A lambda against a pi type checks its domain against the domain of the pi type and its body against the codomain, so engine V does not make the pi type of the lambda (spec perf/19.22). Another term compares its type with `ty`.
+    fn v_check_arg(&mut self, a: ExprId, env: VEnv, sub: VSub, d: u32, ty: VId) -> bool {
+        if let Expr::Lam(b) = self.st.node(a) {
+            let t = self.v_whnf_core(ty);
+            if let VNode::Pi(pd, pc) = self.vs.a.node(t) {
+                if self.vs.depth >= crate::veval::V_MAX_DEPTH {
+                    self.v_stop();
+                    return false;
+                }
+                self.vs.depth += 1;
+                let ok = self.v_check_lam(b.dom, b.body, env, sub, d, pd, pc);
+                self.vs.depth -= 1;
+                return ok;
+            }
+        }
+        let ta = self.v_infer(a, env, sub, d, true);
+        self.v_eq(ta, ty, d)
+    }
+
+    /// True if the lambda with the domain `dom` and the body `body` in `env` has the pi type with the domain `pd` and the codomain `pc`.
+    #[allow(clippy::too_many_arguments)]
+    fn v_check_lam(
+        &mut self,
+        dom: ExprId,
+        body: ExprId,
+        env: VEnv,
+        sub: VSub,
+        d: u32,
+        pd: VId,
+        pc: VClo,
+    ) -> bool {
+        let s = self.v_infer(dom, env, sub, d, true);
+        if self.v_sort_level(s).is_none() {
+            return false;
+        }
+        let dv = self.v_eval_arg(dom, env, sub);
+        if !self.v_eq(dv, pd, d) {
+            return false;
+        }
+        let x = self.v_local(d, dv);
+        let env2 = self.vs.a.push_env(env, x);
+        let cod = self.v_inst_any(pc, x, d + 1);
+        if self.vs.bad {
+            return false;
+        }
+        self.v_check_arg(body, env2, sub, d + 1, cod)
     }
 
     /// The pi type `t` applied to the values `stk[lo..hi]`, as `v_pi_terms` in the infer mode.

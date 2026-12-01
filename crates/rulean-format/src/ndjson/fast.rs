@@ -29,18 +29,6 @@ pub(super) fn word(b: &[u8], i: usize) -> u64 {
         | (s[7] as u64) << 56
 }
 
-/// The bytes of `lit` from `j` to its end, less than 8 bytes, as the low bytes of one little-endian word. The other bytes are 0.
-#[inline]
-fn part_word(lit: &[u8], j: usize) -> u64 {
-    let mut w: u64 = 0;
-    let mut k = lit.len();
-    while k > j {
-        k -= 1;
-        w = (w << 8) | lit[k] as u64;
-    }
-    w
-}
-
 /// A position in one line. `ok` is false after the first byte that does not match a form.
 struct Cur {
     i: usize,
@@ -52,7 +40,7 @@ impl Cur {
         Cur { i, ok: true }
     }
 
-    /// Reads the fixed text `lit`. The full words of `lit` are one compare each. The last part of less than 8 bytes is one compare of a masked word if the line has 8 bytes from its start, else one compare for each byte.
+    /// Reads the fixed text `lit`.
     #[inline]
     fn lit(&mut self, b: &[u8], lit: &[u8]) {
         if self.ok {
@@ -104,14 +92,14 @@ impl Cur {
 
     /// Reads a number of at most 7 digits from the word `w` of the line at `start`. The high bit of a byte of `stops` is 1 if the byte of `w` is not a digit, and `stops` is not 0. The digits are combined two, four and then eight at a time, and each product stays below 2^64, so no step has an overflow.
     fn num_word(&mut self, b: &[u8], start: usize, w: u64, stops: u64) -> u64 {
-        // The lowest high bit of `stops` is bit 8 * n + 7, where n is the count of the digits. `!stops + 1` has no overflow, because `stops` is not 0, and `low` is at least 1.
+        // The lowest high bit of `stops` is bit 8 * n + 7, where n is the count of the digits. `!stops + 1` has no overflow, because `stops` is not 0.
         let low = (stops & (!stops + 1)) >> 7;
-        // `low - 1` has the byte 0xFF for each digit, so the count of the digits is the sum of the low bits of its bytes. Each sum is at most 8, so it stays in its byte.
-        let x = (low - 1) & ONES;
-        let x = x + (x >> 32);
-        let x = x + (x >> 16);
-        let x = x + (x >> 8);
-        let n = (x & 0xFF) as usize;
+        let n4 = (low >= 1 << 32) as u32;
+        let t4 = low >> (32 * n4);
+        let n2 = (t4 >= 1 << 16) as u32;
+        let t2 = t4 >> (16 * n2);
+        let n1 = (t2 >= 1 << 8) as u32;
+        let n = (4 * n4 + 2 * n2 + n1) as usize;
         let mut v: u64 = 0;
         if n == 0 || (n > 1 && b[start] == b'0') {
             self.ok = false;
@@ -353,6 +341,7 @@ impl Parser {
     }
 
     /// Reads the index of a new expression, followed by the byte `stop`. The index of an export goes up by one from line to line (spec perf/05.4), so the line usually has the digits of `ie_next`, and one compare of a word reads them. Else `Cur::num` reads the number.
+    #[inline]
     fn ie_num(&mut self, c: &mut Cur, b: &[u8], stop: u8) -> u64 {
         if self.ie_next != self.exprs.slots.len() as u64 {
             self.ie_sync();

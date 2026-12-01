@@ -659,3 +659,28 @@ A microbenchmark measures the gain before the change. It parses `init`, lists th
 The store walk uses about 3.39 G, or about 22 instructions for each read. The flat walk uses about 2.64 G, or about 17 instructions for each read. The difference between the two runs of one mode is about 0.2 G, so the result is approximate.
 
 The fixed layout removes about 5 instructions for each read. With about 110 M reads, the gain on `init` is about 0.55 G, or about 1.3% of the 42 G of 19.23. The change touches the store, the pack format, the FFI, the App blocks and the handles, and it adds about 40 MB of memory on `init` for the 20-byte nodes. The gain is near the error of the microbenchmark and the change is large, so the layout of 04 does not change. A read of a node costs about 22 instructions, and most of this cost is the bounds checks, the tier test and the kind match, not the decode. The next M13 steps make fewer reads, and do not make each read cheaper.
+
+## 19.25 Two changes of the parse
+
+The parse uses 6.71 G of the callgrind count of `init` on main (19.23). The App lines are 5.23 M of the 6.50 M lines. Two changes on the branch `perf/parse-ie` make the work of one line smaller:
+
+1. `Store::load_app` puts an App node of the parse into the frozen tier with one probe of the frozen table. It does not do the tests of the base, the scratch tier and the budget of `intern_expr` when the next node cannot make the frozen table grow. In the other cases it is `mk_app_once`.
+2. The index `K` of a new expression (`"ie":K`) usually is the next index of the table, because the indices of an export go up by one (05.4). The parser keeps the ASCII digits of the next index, and reads `K` with one compare of a masked word. If the compare fails, `Cur::num` reads the number.
+
+A third change, a count of the digits of `Cur::num` with three adds in place of three compares, gave no change of the count of `Cur::num` (81 instructions for each call), so it is not part of the branch. A fourth change compared the last part of a fixed text with one masked word. It made the local count larger, so it is not part of the branch.
+
+The counts are from callgrind in CI, without the portable `sha256::compress` (08):
+
+| Input | Count | main (#346) | `perf/parse-ie` |
+|---|---|---|---|
+| `init` | Parse | 6.71 G | 6.31 G (-6.0%) |
+| `init` | Calls of `Cur::num` | 19.99 M | 13.85 M |
+| `init` | Total | 43.93 G | 43.52 G (-0.92%) |
+| `std` | Parse | 10.63 G | 10.05 G (-5.5%) |
+| `std` | Total | 75.94 G | 75.36 G (-0.77%) |
+
+With `--confirm all`, `init` and `std` give 0 disagreements, and the 225 Arena tests give the expected verdict. The gain is less than 1% on both inputs, so the branch is not merged (M13, #344).
+
+The parse now uses about 970 instructions for each line, and nano-lean uses about 390 for each line of its import (18.4). The two changes remove only the tests around the work. The rest of the cost is the work: the hash and the probe of each node, the side record, and the read of each number and each fixed text with the checks of the bounds and the overflows. A parse of at most 3 G (18.5) thus needs a different method, and not smaller steps of this method.
+
+On this machine (macOS), two runs of the same build of the parse differ by up to 0.4 G of instructions, so the local count cannot measure a change of this size. Each measure of 19.25 is from callgrind in CI.

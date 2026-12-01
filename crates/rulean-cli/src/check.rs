@@ -1098,7 +1098,14 @@ pub(crate) fn read_export_with<R: BufRead>(
         if avail.is_empty() {
             break;
         }
-        if let Some(k) = newline(avail) {
+        // With no plan, the parser reads all the whole lines of the buffer in one call, and the buffer is not searched for each newline first.
+        if plan.is_none() {
+            if let Some(k) = avail.iter().rposition(|&c| c == b'\n') {
+                s.block(store, &avail[..k + 1]);
+                rd.consume(k + 1);
+                continue;
+            }
+        } else if let Some(k) = newline(avail) {
             if plan.is_some_and(|p| p.skips(n)) {
                 s.skip(store, &avail[..k]);
             } else {

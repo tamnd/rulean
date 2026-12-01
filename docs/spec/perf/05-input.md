@@ -84,3 +84,33 @@ Kontroli found that a parallel parse with channels did not help (02.7). A parse 
 - The rules of spec 07.1: each error that the general parser finds, the fast path also finds, because the fast path gives each line that it does not fully match to the general parser.
 - The limits of spec 05.11 and 12.
 - The `.rlb` format. It stays a cache for local use.
+
+## 05.9 Block parse
+
+The profile of 2026-12-01 put the parse of Init (`rulean check --parse-only`) at 8.67 G instructions. We removed one part of the parse at a time (an ablation) to find the cost of each part:
+
+| Part | Instructions |
+|---|---|
+| Read, SHA-256 and start | 1.08 G |
+| The loop over the lines (find the newline, call the parser) | 0.86 G |
+| The fast path scan of all lines | 2.47 G |
+| The intern of an `app` node | 1.0 G |
+| The intern of a binder node | 0.5 G |
+| The general path | about 0 |
+| Not attributed (cache misses, the index of 05.4) | about 2.5 G |
+
+The loop over the lines read each byte of each line two times: one time to find the newline, and one time in the fast path scan. The block parse removes the first read. `Stream::block` gets all the whole lines of the 1 MiB read buffer in one call. The fast path scans a line from its start, and a matched form ends at a newline, because the forms of 05.3 have no newline. So the fast path gives the end of the line, and the next line starts after it. A line that the fast path does not match goes to the general parser, and only then a word search finds the newline. The general parser gets the same bytes as before, so the rules of 05.8 do not change.
+
+The theorem tier (spec perf/20.5) skips lines by line number, so a check with a plan keeps the loop over the lines. A file below `TIER_MIN_BYTES` has no plan, and this includes Init and Std.
+
+The tests of `rulean-format` compare the block parse with `parse_export` on each test input and on each input with one changed byte, a newline and a carriage return included. The result, the memory and the interns must be equal.
+
+| Run | Before | Block parse |
+|---|---|---|
+| Init, parse only | 8.67 G | 7.50 G |
+| Std, parse only | 14.44 G | 12.64 G |
+| Init, check | 48.36 G | 47.70 G |
+| Std, check | 88.26 G | 87.10 G |
+| Perf set, check | 106.85 G | 107.33 G |
+
+The perf set has small files, so the parse is a small part of it, and the change of 0.48 G is in the noise of `gf3-matrix-product` (+0.42 G). The verdicts do not change.

@@ -61,6 +61,25 @@ fn same(input: &[u8]) -> u64 {
         }
         start = j + 1;
     }
+    // The block parse reads the same lines from the whole input, and finds the end of each line on the fast path.
+    let mut sb = rulean_format::Stream::new();
+    let mut sc = Store::new();
+    let last = input.iter().rposition(|&c| c == b'\n');
+    if let Some(k) = last {
+        sb.block(&mut sc, &input[..k + 1]);
+    }
+    let tail = match last {
+        Some(k) => k + 1 < input.len(),
+        None => !input.is_empty(),
+    };
+    let fast = sb.fast_lines();
+    let rc = sb.end(tail);
+    assert_eq!(ra, rc, "block, input:\n{text}");
+    assert_eq!(a.memory(), sc.memory(), "block, input:\n{text}");
+    assert_eq!(a.interns(), sc.interns(), "block, input:\n{text}");
+    if ra.is_ok() {
+        assert_eq!(s.fast_lines(), fast, "block, input:\n{text}");
+    }
     s.fast_lines()
 }
 
@@ -286,7 +305,9 @@ fn a_record_on_line_one_is_not_a_meta_line() {
 #[test]
 fn byte_changes_give_the_same_result() {
     let base = export(BASE).into_bytes();
-    let picks = [b'0', b'9', b'"', b',', b'}', b']', b' ', b'\\', b'a', 0xff];
+    let picks = [
+        b'0', b'9', b'"', b',', b'}', b']', b' ', b'\\', b'a', 0xff, b'\n', b'\r',
+    ];
     let mut seed: u32 = 1;
     for i in META.len() + 1..base.len() {
         seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);

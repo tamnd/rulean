@@ -13,11 +13,11 @@ use crate::json::{bytes_eq, utf8_valid};
 const MAX_DIGITS: usize = 19;
 
 /// The word with the byte 1 in each of its 8 bytes.
-const ONES: u64 = 0x0101_0101_0101_0101;
+pub(super) const ONES: u64 = 0x0101_0101_0101_0101;
 
 /// The 8 bytes of `b` at `i` as one little-endian word. The caller makes sure that `i + 8 <= b.len()`.
 #[inline]
-fn word(b: &[u8], i: usize) -> u64 {
+pub(super) fn word(b: &[u8], i: usize) -> u64 {
     let s = &b[i..i + 8];
     (s[0] as u64)
         | (s[1] as u64) << 8
@@ -188,9 +188,9 @@ impl Cur {
         info
     }
 
-    /// True if the form matched and the line ends here.
+    /// True if the form matched and the line ends here: at the end of `b`, or at a newline. The forms have no newline, so the first newline of `b` is the end of the line.
     fn end(&self, b: &[u8]) -> bool {
-        self.ok && self.i == b.len()
+        self.ok && (self.i == b.len() || b[self.i] == b'\n')
     }
 }
 
@@ -199,7 +199,7 @@ fn is_digit(c: u8) -> bool {
 }
 
 impl Parser {
-    /// Reads line `b` on the fast path. The result is true if the fast path read the line. If the result is false, the parser and the store did not change.
+    /// Reads the line at the start of `b` on the fast path. The line ends at the first newline of `b`, or at the end of `b` if `b` has no newline. The result is true if the fast path read the line, and then `fast_end` is the end of the line. If the result is false, the parser and the store did not change.
     pub(super) fn fast_line(&mut self, store: &mut Store, b: &[u8]) -> bool {
         let c2 = if b.len() > 4 { b[2] } else { 0 };
         let c3 = if b.len() > 4 { b[3] } else { 0 };
@@ -269,8 +269,9 @@ impl Parser {
         }
     }
 
-    /// Sets index `k` of `which`. The caller checked `fast_free` first.
-    fn fast_set(&mut self, which: Record, k: u64, v: rulean_store::Raw) {
+    /// Sets index `k` of `which`, and keeps `end`, the end of the line that the fast path read. The caller checked `fast_free` first.
+    fn fast_set(&mut self, which: Record, k: u64, v: rulean_store::Raw, end: usize) {
+        self.fast_end = end;
         let t = match which {
             Record::Name => &mut self.names,
             Record::Level => &mut self.levels,
@@ -300,7 +301,7 @@ impl Parser {
         let go = c.end(b) && self.fast_free(Record::Expr, k);
         if go {
             let id = store.mk_app_once(fx, xx);
-            self.fast_set(Record::Expr, k, id.0);
+            self.fast_set(Record::Expr, k, id.0, c.i);
         }
         go
     }
@@ -333,7 +334,7 @@ impl Parser {
         let go = c.end(b) && self.fast_free(Record::Expr, k);
         if go {
             let id = store.mk_pi(n, info, ty, body);
-            self.fast_set(Record::Expr, k, id.0);
+            self.fast_set(Record::Expr, k, id.0, c.i);
         }
         go
     }
@@ -356,7 +357,7 @@ impl Parser {
         if go {
             let ls = store.level_list(&self.us);
             let id = store.mk_const(nn, ls);
-            self.fast_set(Record::Expr, k, id.0);
+            self.fast_set(Record::Expr, k, id.0, c.i);
         }
         go
     }
@@ -386,7 +387,7 @@ impl Parser {
         let go = c.end(b) && i <= u32::MAX as u64 && self.fast_free(Record::Expr, k);
         if go {
             let id = store.mk_bvar(i as u32);
-            self.fast_set(Record::Expr, k, id.0);
+            self.fast_set(Record::Expr, k, id.0, c.i);
         }
         go
     }
@@ -431,7 +432,7 @@ impl Parser {
         let go = c.end(b);
         if go {
             let id = store.mk_lam(n, info, ty, body);
-            self.fast_set(Record::Expr, k, id.0);
+            self.fast_set(Record::Expr, k, id.0, c.i);
         }
         go
     }
@@ -458,7 +459,7 @@ impl Parser {
         let go = c.end(b);
         if go {
             let id = store.mk_let(nn, tt, vv, bb);
-            self.fast_set(Record::Expr, k, id.0);
+            self.fast_set(Record::Expr, k, id.0, c.i);
         }
         go
     }
@@ -479,7 +480,7 @@ impl Parser {
         let go = c.end(b) && i <= u32::MAX as u64;
         if go {
             let id = store.mk_proj(nn, i as u32, ee);
-            self.fast_set(Record::Expr, k, id.0);
+            self.fast_set(Record::Expr, k, id.0, c.i);
         }
         go
     }
@@ -493,7 +494,7 @@ impl Parser {
         let go = c.end(b);
         if go {
             let id = store.mk_sort(ll);
-            self.fast_set(Record::Expr, k, id.0);
+            self.fast_set(Record::Expr, k, id.0, c.i);
         }
         go
     }
@@ -507,7 +508,7 @@ impl Parser {
         if go {
             let t = store.intern_str(&b[s..e]);
             let id = store.mk_str_lit(t);
-            self.fast_set(Record::Expr, k, id.0);
+            self.fast_set(Record::Expr, k, id.0, c.i);
         }
         go
     }
@@ -536,7 +537,7 @@ impl Parser {
         if good {
             let nid = store.intern_nat(n);
             let id = store.mk_nat_lit(nid);
-            self.fast_set(Record::Expr, k, id.0);
+            self.fast_set(Record::Expr, k, id.0, c.i);
         }
         good
     }
@@ -581,7 +582,7 @@ impl Parser {
             }
         }
         if c.ok {
-            self.fast_set(Record::Name, k, raw(id.0));
+            self.fast_set(Record::Name, k, raw(id.0), c.i);
         }
         c.ok
     }
@@ -641,7 +642,7 @@ impl Parser {
             }
         }
         if done {
-            self.fast_set(Record::Level, k, raw(id.0));
+            self.fast_set(Record::Level, k, raw(id.0), c.i);
         }
         done
     }

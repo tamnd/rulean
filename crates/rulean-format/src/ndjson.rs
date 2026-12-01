@@ -158,6 +158,8 @@ pub struct Parser {
     fast_lines: u64,
     /// The levels of a `const` record on the fast path.
     us: Vec<LevelId>,
+    /// The end of the last line that the fast path read.
+    fast_end: usize,
 }
 
 impl Default for Parser {
@@ -190,6 +192,7 @@ impl Parser {
             fast: true,
             fast_lines: 0,
             us: Vec::new(),
+            fast_end: 0,
         };
         p.names.slots.push(0);
         p.levels.slots.push(0);
@@ -226,6 +229,11 @@ impl Parser {
         } else {
             self.record(store, b)
         };
+        self.result(store, d)
+    }
+
+    /// The result of the line that the parser read last, which gave `d`.
+    fn result(&mut self, store: &Store, d: Option<Decl>) -> Result<Option<Decl>, Error> {
         if store.is_full() {
             self.scan.fail(ErrorKind::StoreFull);
         }
@@ -236,6 +244,20 @@ impl Parser {
             }),
             None => Ok(d),
         }
+    }
+
+    /// Reads the line at the start of `b`, which must have a newline. The line ends at the first newline of `b`. The result is the result of `line` and the end of the line. The fast path finds the end of a line when it reads the line, so a line that it reads is not searched for its newline.
+    pub fn line_at(&mut self, store: &mut Store, b: &[u8]) -> (Result<Option<Decl>, Error>, usize) {
+        self.line += 1;
+        self.scan.fault = None;
+        let fast = self.fast && self.line != 1 && self.fast_line(store, b);
+        let end = if fast { self.fast_end } else { newline(b) };
+        let d = if fast {
+            None
+        } else {
+            self.record(store, &b[..end])
+        };
+        (self.result(store, d), end)
     }
 
     /// Reads an expression line of the value of one theorem without a node (spec perf/20.5). The index of the line gets `LAZY`, and only the value of a theorem can refer to it. `reload_line` reads the line later.
@@ -1042,6 +1064,27 @@ impl Parser {
     }
 }
 
+/// The position of the first newline of `b`, or the length of `b` if `b` has no newline. The search reads 8 bytes at a time.
+fn newline(b: &[u8]) -> usize {
+    let mut i = 0;
+    let mut found = false;
+    while !found && i + 8 <= b.len() {
+        // A byte of `x` is zero where the word has a newline. The high bit of a byte of `y` is 1 if the byte of `x` is not zero, and the sums stay in their bytes, so they have no overflow.
+        let x = fast::word(b, i) ^ (fast::ONES * b'\n' as u64);
+        let low7 = fast::ONES * 0x7F;
+        let y = ((x & low7) + low7) | x;
+        if y & (fast::ONES * 0x80) == fast::ONES * 0x80 {
+            i += 8;
+        } else {
+            found = true;
+        }
+    }
+    while i < b.len() && b[i] != b'\n' {
+        i += 1;
+    }
+    i
+}
+
 fn has(o: &Obj, k: usize) -> bool {
     o.vals[k].start != NONE
 }
@@ -1178,28 +1221,43 @@ impl Stream {
     /// Reads one line, without its newline. If the list of declarations must grow above the memory budget of the store, the parse stops with the error `StoreFull` (spec 05.11.1).
     pub fn line(&mut self, store: &mut Store, b: &[u8]) {
         if !self.failed {
-            match self.p.line(store, b) {
-                Ok(Some(d)) => {
-                    if self.decls.len() == self.decls.capacity()
-                        && store.over_budget(
-                            self.bytes()
-                                + self.decls.capacity().max(4) * core::mem::size_of::<Decl>(),
-                        )
-                    {
-                        self.failed = true;
-                        self.err = Error {
-                            line: self.p.lines(),
-                            kind: ErrorKind::StoreFull,
-                        };
-                    } else {
-                        self.decls.push(d);
-                    }
-                }
-                Ok(None) => {}
-                Err(e) => {
+            let r = self.p.line(store, b);
+            self.take(store, r);
+        }
+    }
+
+    /// Reads all the lines of `b`, which must end with a newline. Each line ends at a newline. This gives the same result as `line` on each line of `b`, but the fast path finds the end of each line that it reads, so the caller does not search `b` for each newline first (spec perf/05.9). After an error, the function reads no more lines.
+    pub fn block(&mut self, store: &mut Store, b: &[u8]) {
+        let mut pos = 0;
+        while !self.failed && pos < b.len() {
+            let (r, end) = self.p.line_at(store, &b[pos..]);
+            self.take(store, r);
+            pos = pos + end + 1;
+        }
+    }
+
+    /// Keeps the result `r` of one line: a declaration goes to the list, and an error stops the parse.
+    fn take(&mut self, store: &Store, r: Result<Option<Decl>, Error>) {
+        match r {
+            Ok(Some(d)) => {
+                if self.decls.len() == self.decls.capacity()
+                    && store.over_budget(
+                        self.bytes() + self.decls.capacity().max(4) * core::mem::size_of::<Decl>(),
+                    )
+                {
                     self.failed = true;
-                    self.err = e;
+                    self.err = Error {
+                        line: self.p.lines(),
+                        kind: ErrorKind::StoreFull,
+                    };
+                } else {
+                    self.decls.push(d);
                 }
+            }
+            Ok(None) => {}
+            Err(e) => {
+                self.failed = true;
+                self.err = e;
             }
         }
     }

@@ -63,6 +63,7 @@ The theorem does not cover the `.olean` reader and the in-process conversion. Us
 - Dependencies of the whole workspace are listed and reviewed in `deny.toml`. The policy is in 13.3.
 - `Cargo.lock` is committed. Releases are built with `--locked` in Nix with a pinned toolchain (13.3).
 - Release binaries are reproducible. Two independent builders must get the same hash before a release is published.
+- Release binaries are built with profile-guided optimization (spec perf/19.18). One job makes the profile of each target, and both builders use it. The profile is a release asset, and the build with that profile gives the same hash. A profile changes only the choices of the optimizer, not the meaning of the program.
 - Proof files under protection (10.9) need two maintainer approvals.
 
 ## 12.7 Disclosure

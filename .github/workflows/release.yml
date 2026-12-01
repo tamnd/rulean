@@ -14,6 +14,7 @@ on:
   pull_request:
     paths:
       - .github/workflows/release.yml
+      - scripts/pgo-build.sh
       - Cargo.toml
       - Cargo.lock
       - rust-toolchain.toml
@@ -32,8 +33,42 @@ env:
   SOURCE_DATE_EPOCH: 0
 
 jobs:
+  # The release binary is built with profile-guided optimization (spec perf/19.18). This job makes one profile for each target, and the two builders of the target use it. So the two builds have the same input, and the job verify can compare their hashes. The profile is a release asset, so a person can build the same binary again.
+  profile:
+    name: profile (${{ matrix.target }})
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-latest }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm }
+          - { target: aarch64-apple-darwin, os: macos-latest }
+          - { target: x86_64-pc-windows-msvc, os: windows-latest }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
+      - run: rustup show active-toolchain || rustup toolchain install
+      - name: train
+        env:
+          TARGET: ${{ matrix.target }}
+        run: scripts/pgo-build.sh --profile "$RUNNER_TEMP/pgo/rulean-${TARGET}.profdata"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pgo-${{ matrix.target }}
+          path: ${{ runner.temp }}/pgo/*
+          if-no-files-found: error
+          retention-days: 7
+
   build:
     name: build (${{ matrix.target }}, builder ${{ matrix.builder }})
+    needs: profile
     strategy:
       fail-fast: true
       matrix:
@@ -83,6 +118,19 @@ jobs:
           } >> "$GITHUB_ENV"
       - if: matrix.builder == 1
         run: cargo test --workspace --locked
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pgo-${{ matrix.target }}
+          path: ${{ runner.temp }}/pgo
+      # The tests run before this step, so only the release build reads the profile.
+      - name: profile flags
+        env:
+          TARGET: ${{ matrix.target }}
+          PROFILE: ${{ runner.temp }}/pgo/rulean-${{ matrix.target }}.profdata
+        run: |
+          p="$PROFILE"
+          if [ "$TARGET" = x86_64-pc-windows-msvc ]; then p="$(cygpath -w "$p")"; fi
+          echo "RUSTFLAGS=$RUSTFLAGS -Cprofile-use=$p" >> "$GITHUB_ENV"
       - run: cargo build --locked --release --bin rulean
       - name: hash
         env:
@@ -182,6 +230,11 @@ jobs:
         with:
           path: dist
           pattern: rulean-*
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          pattern: pgo-*
           merge-multiple: true
       - name: checksums
         run: cd dist && sha256sum ./* > SHA256SUMS

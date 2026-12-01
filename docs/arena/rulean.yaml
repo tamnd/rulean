@@ -9,7 +9,7 @@ language: rust
 url: https://github.com/tamnd/rulean
 ref: main
 rev: COMMIT
-build: cargo build --release --locked --bin rulean
+build: scripts/pgo-build.sh
 run: scripts/arena-run.sh "$IN"
 threads: 1
 declines: |

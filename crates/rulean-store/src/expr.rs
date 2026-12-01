@@ -123,6 +123,8 @@ pub(crate) struct Nodes {
     proj: Vec<ProjNode>,
     fvar: Vec<(u32, ExprId)>,
     sides: [Vec<Side>; KIND_COUNT],
+    /// The mask of the loose bound variables below 64 of each node (see `Store::expr_mask`).
+    masks: [Vec<u64>; KIND_COUNT],
     pub(crate) table: Table,
     // True for the frozen tier. Its arrays only grow, so the measure counts their lengths (see `bytes`).
     frozen: bool,
@@ -154,6 +156,18 @@ impl Nodes {
                 Vec::new(),
                 Vec::new(),
             ],
+            masks: [
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            ],
             table: frozen_table(Table::new(use_epochs), !use_epochs),
             frozen: !use_epochs,
         }
@@ -174,6 +188,7 @@ impl Nodes {
         let mut k = 0;
         while k < KIND_COUNT {
             self.sides[k].truncate(0);
+            self.masks[k].truncate(0);
             k += 1;
         }
         self.table.clear();
@@ -227,6 +242,18 @@ impl Nodes {
             self.sides[Kind::App as usize][i + (((c - APP_CODE + 1) as usize) << INDEX_BITS) - o]
         } else {
             self.sides[c as usize][i - o]
+        }
+    }
+
+    /// The mask of the handle `x`, with a `match` on the code field as in `side_id`.
+    #[inline(always)]
+    fn mask_id(&self, x: Raw, o: usize) -> u64 {
+        let i = (x & (MAX_INDEX - 1)) as usize;
+        let c = low((x >> INDEX_BITS) & 0xf);
+        if c >= APP_CODE {
+            self.masks[Kind::App as usize][i + (((c - APP_CODE + 1) as usize) << INDEX_BITS) - o]
+        } else {
+            self.masks[c as usize][i - o]
         }
     }
 
@@ -313,6 +340,11 @@ fn range_succ(r: u32) -> u32 {
 /// The range of a body under one binder: `r - 1`, but a saturated range stays saturated.
 fn range_under(r: u32) -> u32 {
     if r == SATURATED || r == 0 { r } else { r - 1 }
+}
+
+/// The mask with the bits below `n`, for `n` at most 64.
+fn low_bits64(n: u32) -> u64 {
+    if n >= 64 { u64::MAX } else { (1u64 << n) - 1 }
 }
 
 fn max32(a: u32, b: u32) -> u32 {
@@ -596,6 +628,7 @@ fn push_node(
     node: Expr,
     h: u32,
     info: u32,
+    mask: u64,
     pos: usize,
     off: usize,
 ) -> Option<ExprId> {
@@ -606,6 +639,7 @@ fn push_node(
         let id = ExprId::new(tier, kind, (off + nodes.count(kind)) as Raw);
         nodes.push(node);
         nodes.sides[kind as usize].push(Side { hash: h, info });
+        nodes.masks[kind as usize].push(mask);
         nodes.table.put(pos, h, id.0);
         Some(id)
     }
@@ -753,6 +787,72 @@ impl<B: Base> Store<B> {
         self.side(e).info & SATURATED
     }
 
+    /// The set of the loose bound variables of `e` below 64, as a mask, and true. A term with a loose bound variable at 64 or more gives each bit. The result is false for a node of a shared base, which has no mask.
+    #[inline]
+    pub fn expr_mask(&self, e: ExprId) -> (bool, u64) {
+        let range = self.loose_range(e);
+        if range == 0 {
+            (true, 0)
+        } else if range == 1 {
+            (true, 1)
+        } else if range > 64 {
+            (true, u64::MAX)
+        } else {
+            match e.tier() {
+                Tier::Frozen => {
+                    if self.base.shared() {
+                        (false, 0)
+                    } else {
+                        (true, self.exprs.mask_id(e.0, 0))
+                    }
+                }
+                Tier::Scratch => (true, self.scratch.mask_id(e.0, self.soff[code(e)])),
+            }
+        }
+    }
+
+    /// The mask of a body of a binder with the loose range `range`, without the variable of the binder.
+    fn body_mask(&self, body: ExprId, range: u32) -> u64 {
+        if self.loose_range(body) > 64 {
+            low_bits64(range)
+        } else {
+            self.mask_or_low(body) >> 1
+        }
+    }
+
+    fn mask_or_low(&self, e: ExprId) -> u64 {
+        let (ok, m) = self.expr_mask(e);
+        if ok {
+            m
+        } else {
+            low_bits64(self.loose_range(e))
+        }
+    }
+
+    /// The mask of a new node with the loose range `range`, from the masks of its fields.
+    fn node_mask(&self, node: Expr, range: u32) -> u64 {
+        if range <= 1 {
+            range as u64
+        } else if range > 64 {
+            u64::MAX
+        } else {
+            match node {
+                Expr::BVar(i) => 1u64 << i,
+                Expr::App(f, a) => self.mask_or_low(f) | self.mask_or_low(a),
+                Expr::Lam(b) | Expr::Pi(b) => {
+                    self.mask_or_low(b.dom) | self.body_mask(b.body, range)
+                }
+                Expr::Let(l) => {
+                    self.mask_or_low(l.ty)
+                        | self.mask_or_low(l.value)
+                        | self.body_mask(l.body, range)
+                }
+                Expr::Proj(p) => self.mask_or_low(p.expr),
+                _ => low_bits64(range),
+            }
+        }
+    }
+
     /// True if the term has no loose bound variable.
     #[inline]
     pub fn is_closed(&self, e: ExprId) -> bool {
@@ -818,12 +918,22 @@ impl<B: Base> Store<B> {
                 fpos = pos;
             }
         }
+        let mask = self.node_mask(node, info & SATURATED);
         let r = if !self.use_scratch {
             self.fit_frozen_table();
             if self.grow_over_budget(Tier::Frozen, node.kind()) {
                 None
             } else {
-                push_node(&mut self.exprs, Tier::Frozen, node, h, info, fpos, off)
+                push_node(
+                    &mut self.exprs,
+                    Tier::Frozen,
+                    node,
+                    h,
+                    info,
+                    mask,
+                    fpos,
+                    off,
+                )
             }
         } else {
             let so = self.soff[node.kind() as usize];
@@ -834,7 +944,16 @@ impl<B: Base> Store<B> {
             if self.grow_over_budget(Tier::Scratch, node.kind()) {
                 None
             } else {
-                push_node(&mut self.scratch, Tier::Scratch, node, h, info, pos, so)
+                push_node(
+                    &mut self.scratch,
+                    Tier::Scratch,
+                    node,
+                    h,
+                    info,
+                    mask,
+                    pos,
+                    so,
+                )
             }
         };
         match r {

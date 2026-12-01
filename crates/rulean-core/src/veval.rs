@@ -914,6 +914,10 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         if range > 64 {
             return FULL;
         }
+        let (ok, sm) = self.st.expr_mask(e);
+        if ok {
+            return sm;
+        }
         let slot = mask_slot(e);
         if self.vs.masks[slot].k == e.0 {
             return self.vs.masks[slot].v;

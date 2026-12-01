@@ -466,3 +466,120 @@ Two batches on this machine with one thread give these counts. In batch 2, the p
 | 2 | fxhash | 42.29 G | 77.49 G | 104.01 G |
 
 The change gives about 6% on `init` and on `std`, and each verdict of the perf set stays the same. The Arena tests with `--confirm all` give 0 disagreements and the same 17 tests with exit code 2 as main. The store hash stays MurmurHash3 for the terms, because the hash of a term is part of its node (spec 04.2.3).
+
+## 19.20 The root cause of the remaining gap
+
+After 19.19, the PGO build uses about 37 G on `init` and about 68 G on `std`. The goals of 01 are 22.4 G and 34.6 G. This section finds where the remaining count goes. It compares the work of engine V with the work of the fastest rival, and it compares the cost of one unit of work.
+
+The work of engine V is the sum of the counters `evals`, `eval_hits`, `infers`, `infer_hits`, `eqs`, `eq_hits` and `unfolds` of the report. On `init` the work is 38.48 M, and on `std` it is 67.73 M. So engine V uses about 1 000 instructions for each unit of work on the PGO build.
+
+### 19.20.1 The equalities of the argument check
+
+The check of an application compares the inferred type of each argument with the domain of the function type. A scratch build put each of these compares in one class, and it counted the work of the compare. The table gives `init`.
+
+| Class | Compares | Work |
+|---|---|---|
+| The two values are the same handle | 8.26 M | 0 |
+| The force step or the memo gives the result | 1.04 M | 1.02 M |
+| The compare of the two sides as applications (`v_try_struct`) gives true | 562 K | 11.27 M |
+| The lazy delta loop gives true | 16.6 K | 0.29 M |
+| A step after the delta loop gives true | 19.2 K | 1.15 M |
+| The result is false | 200 | 0.26 M |
+
+The argument check uses 14.0 M of the 38.48 M units of `init`, and 80% of this work is in the compares that `v_try_struct` makes true. On `std`, these compares are 1.07 M, and their work is 21.4 M of 67.73 M. So about 30% of all the work of engine V is a structural walk over two values that are equal but that are not the same handle.
+
+The next table gives the kind of the two values at the top of these compares, and the kind of the first two arguments that are not the same handle in the spine compare at the outer level.
+
+| Kind | Top of `init` | Top of `std` | First argument of `init` | First argument of `std` |
+|---|---|---|---|---|
+| Pi and Pi | 310 684 | 612 853 | 56 429 | 83 902 |
+| Neutral and neutral | 250 752 | 458 687 | 199 765 | 357 440 |
+| Lambda and lambda | 0 | 0 | 29 174 | 101 470 |
+| Sort and sort | 749 | 1 924 | 0 | 0 |
+
+No compare has a suspended value at these places. The values are equal, but the closures in them are not the same handle. A Pi value or a lambda value keeps a body term and an environment. Two closures of the same function can have a different body term, for example the body of the domain of a lambda that infer gives (19.6), or a different environment that holds the same values. The eval cache of `veval` shares a value only when the environment handle, the substitution and the term are all the same. So the walk must open the closures and compare their bodies.
+
+### 19.20.2 The comparison with the rival
+
+The source of nano-lean shows the same steps as engine V:
+
+- The infer of an application uses a dummy argument when the codomain does not use the argument, and it keeps a memo of the instance of a Pi with an argument.
+- The infer keeps one table for closed terms and one for open terms.
+- The equality first tests the pointers, then reads a table of verdicts, then does a bounded structural compare with no force step (`same`, with a fuel of 512), and then does the full compare with whnf, the proof irrelevance test and the lazy delta loop.
+- The compare of two binders is the same as `v_eq_binding`.
+
+The rival also compares two closures by their code and their environment, so it also walks the equal values of 19.20.1. Thus the count of the steps is near the same, and the gap is the cost of one step.
+
+### 19.20.3 The cost of one step
+
+The callgrind profile of 19.19, without the SHA-256 steps, has 47.57 G. The next table gives the self count of each source file that has more than 1 G.
+
+| File | Self count |
+|---|---|
+| `veval.rs` | 6.90 G |
+| `vvalue.rs` | 6.34 G |
+| `hash.rs` (before 19.19.3) | 5.04 G |
+| `expr.rs` of the store, the decode of a node | 5.03 G |
+| The index of a slice (`core::slice::index`) | 3.99 G |
+| The `Vec` steps (`alloc::vec`) | 3.25 G |
+| `table.rs` of the store | 3.15 G |
+| The parse of the input (`fast.rs`) | 2.88 G |
+| `vinfer.rs` | 2.20 G |
+| `ids.rs` of the store | 1.29 G |
+| `vdefeq.rs` | 1.22 G |
+| `memo.rs` | 1.01 G |
+
+The rows of the decode of a node, the index of a slice, the `Vec` steps and the handles of the store are about 13.5 G, which is 29% of the profile. These costs come from the form of the verified subset. A node of the store is a list of words, and each read decodes a tag and the fields from it. Each value of engine V is an index into an arena, and each read has a bounds check. The rival reads a node with one load through a pointer and compares two values with one pointer compare.
+
+The bounds checks and the decode do not stay in one function. They are in about 25 functions, so a local change in one function gives a small gain (19.16.3). The step that changes them is a change of the layout.
+
+### 19.20.4 The next designs
+
+These designs come from 19.20.1 and 19.20.3. Each design must keep the verdicts and the subset rules of the core.
+
+1. A compare of two closures by their terms. The arena already gives one handle to two equal values and to two equal environments, so the cause of 19.20.1 is not a missing table. A scratch build put each top Pi pair of the argument check of `init` in a class by the parts of the two closures that differ. In about 220 000 of the 310 000 pairs, the body term, the length of the environment and the level substitution all differ. Usually one side is the type of a constant under a level substitution, and the other side is a term with the levels written in it. A kernel that works on terms compares these two sides with a walk of the terms and no eval. 19.21 gives this compare.
+2. A check of a lambda argument against the domain. When the argument is a lambda and the domain is a Pi, the check can use the domain as the expected type, and does not make a new Pi for the compare. The scratch counts give a gain of about 3% to 4%.
+3. A node layout with fixed fields. If the tag and the first fields of a node are at fixed places, a read is one load and one bounds check. This changes the store, so it needs a decision in spec 04.
+4. Values with their kind in the handle. If a handle keeps the kind of the value in its low bits, a compare of two kinds does not read the arena.
+
+Designs 1 and 2 do not change the store, so they come first. Each step is measured against main in the same batch, and only a step that gives a gain is merged.
+
+### 19.20.5 A note on the Arena tests
+
+19.19.3 gives 17 Arena tests with exit code 2. These tests use Lean 4.29.1, and the check needs `--profile v4.35` for them, as in `scripts/arena-run.sh`. With this flag, the 225 Arena tests give the expected verdicts and 0 disagreements with `--confirm all`.
+
+## 19.21 The compare with no eval
+
+The module `vsame` compares two values by their form, with no eval, no force and no unfold. Two terms compare in lock step. A bound variable of a term reads the entry of its environment, and a level of a term goes through the level substitution. A suspension compares by its term, and a closure compares by its body. A neutral value compares with an application term from the last argument to the head. The compare keeps a count of the binders that each side opened in the walk. The innermost binders of the two counts are shared, and a bound variable of a shared binder must have the same index on the two sides.
+
+A true result means that the two sides are the same term after the substitution of their environments and their level substitutions. So the two values are definitionally equal by reflexivity, and two levels compare with `level::is_equivalent`. A false result only means that the compare did not find the equality. The fuel `SAME_FUEL` of 512 steps limits one call.
+
+`v_eq_binder` uses the compare after the domains, before the eval of the two bodies under a local. It does not use the compare for a typed closure against a closure that is not typed, because the body of a typed closure gives a type and not a value.
+
+The base of each measure is main with the hash of 19.19.3. A scratch build of `init` gives these counts of engine V. The work is the sum of 19.20.
+
+| Build | Work | `v_eq_binder` calls that the compare ends |
+|---|---|---|
+| The base | 38.48 M | |
+| The compare of two bodies with a term on each side | 36.61 M | 170 277 of 460 806 |
+| The compare with values and terms, in `v_eq_binder` | 35.93 M | 312 855 of 408 319 |
+| The same compare also at the start of `v_eq`, before the force step | 34.61 M | |
+
+The work does not count the steps of the compare. The last row has the least work, but it uses more instructions: `init` goes from about 44.3 G to about 48.5 G, and `std` from about 80.2 G to about 89.5 G. At the start of `v_eq`, a compare that fails walks the two values, and then the structural compare calls `v_eq` on each pair of arguments, so the walk is done again at each level. The same compare only for two suspensions at the start of `v_eq` also used more instructions than the compare in `v_eq_binder` alone. So only `v_eq_binder` uses the compare.
+
+This machine had a high load during the measures, and one run of a build moved by up to 10%. The table gives the least count of three runs in turns of each build, with one thread.
+
+| Build | `init` | `std` |
+|---|---|---|
+| The base | 43.91 G | 80.78 G |
+| The compare in `v_eq_binder` | 43.15 G | 79.38 G |
+| The same with a fuel of 128 | 43.10 G | 79.59 G |
+
+The gain is about 1.7% on `init` and on `std`. The work count of engine V does not change with the load:
+
+| Input | The base | The compare in `v_eq_binder` |
+|---|---|---|
+| `init` | 38.48 M | 36.20 M (-5.9%) |
+| `std` | 67.73 M | 61.60 M (-9.0%) |
+
+Engine V accepts the same 115 844 declarations of `init`. On `std` it accepts 200 104 declarations, and the base accepts 200 106. The compare does not stop engine V. A test build counted each stop inside the compare, and there was none. A different set of memo entries sends two compares to the cut of `TRY_WORK` (19.19.2), so engine R checks these two declarations. With `--confirm all`, `init`, `std` and the 225 Arena tests give 0 disagreements, and each Arena test gives the expected verdict.

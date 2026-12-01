@@ -346,7 +346,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
     }
 
     /// The value of the literal `v`.
-    fn v_nat_lit(&mut self, v: Nat) -> VId {
+    pub(crate) fn v_nat_lit(&mut self, v: Nat) -> VId {
         if v.limb_count() > BIG_LIMBS {
             return self.vs.a.big(v);
         }

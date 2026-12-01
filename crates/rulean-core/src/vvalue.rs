@@ -6,9 +6,9 @@
 //!
 //! The arena keeps its nodes across declarations. `reset` removes all nodes, and the session calls it when the arena is larger than its limit.
 
+use crate::fxhash;
 use alloc::vec::Vec;
 use rulean_nat::Nat;
-use rulean_store::hash;
 use rulean_store::ids::Raw;
 use rulean_store::table::{Probe, Table};
 use rulean_store::{ExprId, LevelId, LevelListId, Literal, NameId};
@@ -219,35 +219,39 @@ pub const V_LIMIT: usize = 1 << 24;
 
 fn mix_head(h: u32, x: VHead) -> u32 {
     match x {
-        VHead::Local(d, t, v) => hash::mix(hash::mix(hash::mix(hash::mix(h, 1), d), t.0), v.0),
-        VHead::Const(n, ls) => hash::mix(hash::mix(hash::mix(h, 2), n.0), ls.0),
-        VHead::Proj(n, i, v) => hash::mix(hash::mix(hash::mix(hash::mix(h, 3), n.0), i), v.0),
+        VHead::Local(d, t, v) => {
+            fxhash::mix(fxhash::mix(fxhash::mix(fxhash::mix(h, 1), d), t.0), v.0)
+        }
+        VHead::Const(n, ls) => fxhash::mix(fxhash::mix(fxhash::mix(h, 2), n.0), ls.0),
+        VHead::Proj(n, i, v) => {
+            fxhash::mix(fxhash::mix(fxhash::mix(fxhash::mix(h, 3), n.0), i), v.0)
+        }
     }
 }
 
 fn mix_clo(h: u32, c: VClo) -> u32 {
-    let h = hash::mix_raw(h, c.body.0);
-    let h = hash::mix(hash::mix(h, c.env.0), c.sub.0);
-    hash::mix(h, c.typed as u32)
+    let h = fxhash::mix_raw(h, c.body.0);
+    let h = fxhash::mix(fxhash::mix(h, c.env.0), c.sub.0);
+    fxhash::mix(h, c.typed as u32)
 }
 
 /// The hash of a value that is not a neutral value. It reads only the fields, so it is O(1). The hash of a neutral value mixes its arguments, and `mk_neu` makes it.
 fn node_hash(n: VNode) -> u32 {
     let h = match n {
-        VNode::Sort(l) => hash::mix(SEED_SORT, l.0),
-        VNode::Pi(d, c) => mix_clo(hash::mix(SEED_PI, d.0), c),
-        VNode::Lam(d, c) => mix_clo(hash::mix(SEED_LAM, d.0), c),
+        VNode::Sort(l) => fxhash::mix(SEED_SORT, l.0),
+        VNode::Pi(d, c) => mix_clo(fxhash::mix(SEED_PI, d.0), c),
+        VNode::Lam(d, c) => mix_clo(fxhash::mix(SEED_LAM, d.0), c),
         VNode::Neu(..) => SEED_NEU,
-        VNode::Small(lo, hi) => hash::mix(hash::mix(SEED_SMALL, lo), hi),
-        VNode::Big(i) => hash::mix(hash::mix(SEED_SMALL, 0x42), i),
-        VNode::Lit(Literal::Nat(n)) => hash::mix(hash::mix(SEED_LIT, 0), n.0),
-        VNode::Lit(Literal::Str(s)) => hash::mix(hash::mix(SEED_LIT, 1), s.0),
+        VNode::Small(lo, hi) => fxhash::mix(fxhash::mix(SEED_SMALL, lo), hi),
+        VNode::Big(i) => fxhash::mix(fxhash::mix(SEED_SMALL, 0x42), i),
+        VNode::Lit(Literal::Nat(n)) => fxhash::mix(fxhash::mix(SEED_LIT, 0), n.0),
+        VNode::Lit(Literal::Str(s)) => fxhash::mix(fxhash::mix(SEED_LIT, 1), s.0),
         VNode::Susp(e, env, sub) => {
-            hash::mix(hash::mix(hash::mix_raw(SEED_SUSP, e.0), env.0), sub.0)
+            fxhash::mix(fxhash::mix(fxhash::mix_raw(SEED_SUSP, e.0), env.0), sub.0)
         }
         VNode::Hole => SEED_HOLE,
     };
-    hash::finish(h)
+    fxhash::finish(h)
 }
 
 impl VArena {
@@ -400,10 +404,10 @@ impl VArena {
         let mut raw = self.spine_raw_hash(prefix);
         let mut k = 0;
         while k < xs.len() {
-            raw = hash::mix(raw, xs[k].0);
+            raw = fxhash::mix(raw, xs[k].0);
             k += 1;
         }
-        let h = hash::finish(hash::mix(mix_head(SEED_NEU, x), raw));
+        let h = fxhash::finish(fxhash::mix(mix_head(SEED_NEU, x), raw));
         let mut pos = self.value_table.start(h);
         let mut found = VId::NONE;
         let mut walking = true;
@@ -592,9 +596,9 @@ impl VArena {
         if n > ENV_RUN {
             return self.env_build(tail, &[head], false);
         }
-        let raw = hash::mix(self.env_raw_hash(tail), head.0);
+        let raw = fxhash::mix(self.env_raw_hash(tail), head.0);
         let t = self.flat_start(tail);
-        let h = hash::finish(raw);
+        let h = fxhash::finish(raw);
         let mut pos = self.env_table.start(h);
         let mut found = VEnv::NIL;
         let mut walking = true;
@@ -649,11 +653,11 @@ impl VArena {
         let mut raw = self.env_raw_hash(tail);
         let mut i = 0;
         while i < xs.len() {
-            raw = hash::mix(raw, xs[i].0);
+            raw = fxhash::mix(raw, xs[i].0);
             i += 1;
         }
         let t = self.flat_start(tail);
-        let h = hash::finish(raw);
+        let h = fxhash::finish(raw);
         let mut pos = self.env_table.start(h);
         let mut found = VEnv::NIL;
         let mut walking = true;
@@ -708,9 +712,9 @@ impl VArena {
         let mut k = xs.len();
         while k > 0 {
             k -= 1;
-            raw = hash::mix(raw, xs[k].0);
+            raw = fxhash::mix(raw, xs[k].0);
         }
-        let h = hash::finish(raw);
+        let h = fxhash::finish(raw);
         let mut pos = self.env_table.start(h);
         let mut found = VEnv::NIL;
         let mut walking = true;
@@ -843,7 +847,7 @@ impl VArena {
                 let mut raw = self.env_raw_hash(e);
                 let mut p = j;
                 while p < j + m {
-                    raw = hash::mix(raw, Self::env_pick(xs, p, rev).0);
+                    raw = fxhash::mix(raw, Self::env_pick(xs, p, rev).0);
                     p += 1;
                 }
                 let lower = self.env_append_scratch(e, lo);
@@ -895,8 +899,8 @@ impl VArena {
 
     /// The node with `head` as bound variable 0 over `tail`. The result is not a frame length, so a node is its canonical form.
     fn env_node(&mut self, tail: VEnv, head: VId) -> VEnv {
-        let raw = hash::mix(self.env_raw_hash(tail), head.0);
-        let h = hash::finish(raw);
+        let raw = fxhash::mix(self.env_raw_hash(tail), head.0);
+        let h = fxhash::finish(raw);
         let mut pos = self.env_table.start(h);
         let mut found = VEnv::NIL;
         let mut walking = true;
@@ -940,7 +944,7 @@ impl VArena {
 
     /// The frame of `len` entries with the entries in `env_scratch` over the frame `lower`. `raw` is the hash of the entries before the last step.
     fn env_frame(&mut self, raw: u32, lower: VEnv, len: u32) -> VEnv {
-        let h = hash::finish(raw);
+        let h = fxhash::finish(raw);
         let mut pos = self.env_table.start(h);
         let mut found = VEnv::NIL;
         let mut walking = true;
@@ -1140,7 +1144,7 @@ impl VArena {
 
     /// The substitution of the level parameters of the constant `cnst` by `levels`.
     pub fn mk_sub(&mut self, cnst: NameId, levels: LevelListId) -> VSub {
-        let h = hash::finish(hash::mix(hash::mix(SEED_SUB, cnst.0), levels.0));
+        let h = fxhash::finish(fxhash::mix(fxhash::mix(SEED_SUB, cnst.0), levels.0));
         let node = SubNode { cnst, levels };
         let mut pos = self.sub_table.start(h);
         let mut found = VSub::ID;

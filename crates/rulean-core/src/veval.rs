@@ -10,6 +10,8 @@
 
 use alloc::vec::Vec;
 use rulean_store::hash;
+
+use crate::fxhash;
 use rulean_store::{Base, Expr, ExprId, Kind, LevelId, LevelListId, Raw, Tier};
 
 use crate::env::ConstKind;
@@ -404,30 +406,31 @@ impl VState {
 }
 
 pub(crate) fn eval_slot(e: ExprId, env: VEnv, sub: VSub, bits: u32) -> usize {
-    let h = hash::mix_raw(hash::mix(hash::mix(0x61, env.0), sub.0), e.0);
-    (hash::finish(h) >> (32 - bits)) as usize
+    fxhash::top(
+        fxhash::mix_raw(fxhash::mix(fxhash::mix(0x61, env.0), sub.0), e.0),
+        bits,
+    )
 }
 
 pub(crate) fn eq_slot(a: VId, b: VId, bits: u32) -> usize {
-    (hash::finish(hash::mix(hash::mix(0x64, a.0), b.0)) >> (32 - bits)) as usize
+    fxhash::top(fxhash::mix(fxhash::mix(0x64, a.0), b.0), bits)
 }
 
 pub(crate) fn proj_slot(e: ExprId, sub: VSub, bits: u32) -> usize {
-    let h = hash::mix_raw(hash::mix(0x66, sub.0), e.0);
-    (hash::finish(h) >> (32 - bits)) as usize
+    fxhash::top(fxhash::mix_raw(fxhash::mix(0x66, sub.0), e.0), bits)
 }
 
 fn atom_slot(e: ExprId, sub: VSub) -> usize {
-    (hash::finish(hash::mix_raw(hash::mix(0x67, sub.0), e.0)) >> (32 - ATOM_BITS)) as usize
+    fxhash::top(fxhash::mix_raw(fxhash::mix(0x67, sub.0), e.0), ATOM_BITS)
 }
 
 fn mask_slot(e: ExprId) -> usize {
-    (hash::finish(hash::mix_raw(0x62, e.0)) >> (32 - MASK_BITS)) as usize
+    fxhash::top(fxhash::mix_raw(0x62, e.0), MASK_BITS)
 }
 
 fn prune_slot(env: VEnv, n: u32, need: u64) -> usize {
-    let h = hash::mix(hash::mix(hash::word64(0x65, need), n), env.0);
-    (hash::finish(h) >> (32 - PRUNE_BITS)) as usize
+    let h = fxhash::mix(fxhash::mix(hash::word64(0x65, need), n), env.0);
+    fxhash::top(h, PRUNE_BITS)
 }
 
 fn level_slot(k: u64) -> usize {

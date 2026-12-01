@@ -4,12 +4,13 @@
 
 use alloc::vec::Vec;
 use rulean_store::Raw;
-use rulean_store::hash;
+
+use crate::fxhash;
 
 const PAIR_SEED: u32 = 0x4d45_4d4f;
 
 fn pair_hash(a: Raw, b: Raw) -> u32 {
-    hash::finish(hash::mix_raw(hash::mix_raw(PAIR_SEED, a), b))
+    fxhash::finish(fxhash::mix_raw(fxhash::mix_raw(PAIR_SEED, a), b))
 }
 
 /// A slot of a `Memo`. The keys and the value are in the slot, so one step of a walk reads one slot and no other array.

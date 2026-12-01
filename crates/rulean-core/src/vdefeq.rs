@@ -2,7 +2,7 @@
 //!
 //! `v_eq(a, b, d)` gives true if engine V finds that the values `a` and `b` are definitionally equal at depth `d`. A false result only means that engine V did not find the equality, because engine V only accepts. Engine R then checks the declaration again.
 //!
-//! The steps are: the same handle; the equality cache; `whnf_core` of both sides and the compare of the structure; proof irrelevance; lazy delta, with the side of the larger definitional height first; eta for a lambda and a neutral value; structure eta; the unit-like rule; the `Nat` constructor rules and the `String` literal rule. The cache key is the pair of handles. The locals are canonical, so a cache entry under a local is valid in each context.
+//! The steps are: the same handle; the equality cache; `whnf_core` of both sides and the compare of the structure, where two binder bodies first compare with no eval (`v_same_body`); proof irrelevance; lazy delta, with the side of the larger definitional height first; eta for a lambda and a neutral value; structure eta; the unit-like rule; the `Nat` constructor rules and the `String` literal rule. The cache key is the pair of handles. The locals are canonical, so a cache entry under a local is valid in each context.
 
 use rulean_format::Hints;
 use rulean_nat::Nat;
@@ -713,6 +713,12 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             return false;
         }
         if c1 == c2 {
+            return true;
+        }
+        // Two bodies that are the same term after the substitution need no eval (spec perf/19.21).
+        if c1.typed == c2.typed
+            && self.v_same_body(c1.body, c1.env, c1.sub, c2.body, c2.env, c2.sub)
+        {
             return true;
         }
         let x = self.v_local(d, d1);

@@ -53,6 +53,7 @@ pub mod vderive;
 pub mod veval;
 pub mod vinfer;
 pub mod vreduce;
+pub(crate) mod vsame;
 pub mod vvalue;
 pub mod vwhnf;
 pub mod whnf;

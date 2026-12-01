@@ -231,6 +231,9 @@ pub struct VState {
     pub why_w: Vec<u64>,
     pub why_n: Vec<u64>,
     pub xc: [u64; 8],
+    pub seen: alloc::collections::BTreeSet<(u64, u64, u64, u64, u64)>,
+    pub rep: [u64; 8],
+    pub rep_nest: u32,
     pub stats: VStats,
 }
 
@@ -364,6 +367,7 @@ impl VState {
     /// Removes all values and the memo entries that refer to values. The masks do not refer to values, so they stay. The key of a level entry has a substitution of the arena, and a reset gives the same handle to a different substitution, so the level entries go too.
     pub fn reset(&mut self) {
         self.a.reset();
+        self.seen.clear();
         self.d.clear();
         let mut i = 0;
         while i < self.lvl_k.len() {
@@ -570,9 +574,24 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             return VId(v);
         }
         self.vs.stats.evals += 1;
+        let again = !self
+            .vs
+            .seen
+            .insert((0, e.0 as u64, env.0 as u64, sub.0 as u64, 0));
+        let w0 = self.vs.stats.work();
+        if again {
+            self.vs.rep[0] += 1;
+            self.vs.rep_nest += 1;
+        }
         self.vs.depth += 1;
         let r = self.v_eval_node(e, env, sub);
         self.vs.depth -= 1;
+        if again {
+            self.vs.rep_nest -= 1;
+            if self.vs.rep_nest == 0 {
+                self.vs.rep[1] += self.vs.stats.work() - w0;
+            }
+        }
         if !self.vs.bad {
             self.vs.eval_fills += 1;
             let x = EvalEntry {

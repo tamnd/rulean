@@ -61,9 +61,21 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             return false;
         }
         self.vs.stats.eqs += 1;
+        let again = !self.vs.seen.insert((2, x.0 as u64, y.0 as u64, 0, 0));
+        let w0 = self.vs.stats.work();
+        if again {
+            self.vs.rep[4] += 1;
+            self.vs.rep_nest += 1;
+        }
         self.vs.depth += 1;
         self.vs.rdepth += 1;
         let r = self.v_eq_core(a, b, d);
+        if again {
+            self.vs.rep_nest -= 1;
+            if self.vs.rep_nest == 0 {
+                self.vs.rep[5] += self.vs.stats.work() - w0;
+            }
+        }
         self.vs.depth -= 1;
         self.vs.rdepth -= 1;
         if !self.vs.bad {

@@ -142,9 +142,24 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             return VId(p.v);
         }
         self.vs.stats.infers += 1;
+        let again = !self
+            .vs
+            .seen
+            .insert((1, e.0 as u64, env.0 as u64, sub.0 as u64, ck as u64));
+        let w0 = self.vs.stats.work();
+        if again {
+            self.vs.rep[2] += 1;
+            self.vs.rep_nest += 1;
+        }
         self.vs.depth += 1;
         let r = self.v_infer_node(e, env, sub, d, check);
         self.vs.depth -= 1;
+        if again {
+            self.vs.rep_nest -= 1;
+            if self.vs.rep_nest == 0 {
+                self.vs.rep[3] += self.vs.stats.work() - w0;
+            }
+        }
         if !self.vs.bad {
             // A result of the infer mode does not take the place of a result of the check mode for the same key.
             let y = self.vs.infers[slot];

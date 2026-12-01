@@ -574,6 +574,7 @@ fn check_sequential(
             v.declined
         );
         eprintln!("XC {:?}", c.vs.xc);
+        eprintln!("REP {:?} seen {}", c.vs.rep, c.vs.seen.len());
         let mut i = 0;
         while i < c.vs.why_w.len() {
             if c.vs.why_n[i] > 0 {

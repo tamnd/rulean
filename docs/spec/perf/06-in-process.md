@@ -55,6 +55,15 @@ The in-process kernel uses engine R today. After 04 (milestone M9), engine F is 
 
 The mirror converts 313.7 s of imported constants. Most of the imported constants are never used by a check in the same process [U]. With the lookup at first use (06.2), the mirror converts a constant only when a check looks it up. The walk that loads the constants before a check (`walk` with `PRELOAD_DEPTH`) is then not needed for the result. It stays only if a measurement shows that it is faster than the lookup at first use.
 
+The measurement is two runs of the dual-kernel build of Mathlib (part 1, 8772 modules with a timing line, about 622400 declarations). Run 46480138642 is main with 3 steps of the walk, and run 46480128676 is 0 steps, so the walk converts only the names of the declaration. The two runs used different machines, so the table also gives the time of each part as a part of the C++ kernel time of the same run.
+
+| Steps of the walk | Converted | Mirror | Check | rulean total | C++ kernel | rulean / C++ |
+|---|---|---|---|---|---|---|
+| 3 | 11536917 | 611.9 s (13.8%) | 5864.1 s | 6745.6 s | 4442.1 s | 1.52 |
+| 0 | 5228323 | 155.8 s (4.0%) | 4960.0 s | 5298.9 s | 3854.7 s | 1.37 |
+
+With 0 steps, the mirror converts 55% fewer constants, and its time goes from 13.8% to 4.0% of the C++ kernel time. The check does not run again in either run. The walk thus has 0 steps (`PRELOAD_DEPTH`).
+
 The conversion of a constant keeps a memo from the address of a Lean object to the store handle, for each `lean` process. A term that two constants share is then converted once.
 
 ## 06.5 Conversion of the declarations

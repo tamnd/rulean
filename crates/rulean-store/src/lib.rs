@@ -137,6 +137,10 @@ pub struct Store<B: Base = NoBase> {
     pub(crate) base: B,
     // The number of frozen nodes of each kind in the base, so `node` reads no array of the base to find the tier of a handle.
     pub(crate) blen: [usize; ids::KIND_COUNT],
+    // The index of the first scratch node of each kind, at the code field of the handle (the 7 codes of `App` have the same offset). `clear_scratch` moves it past the removed nodes, so a scratch handle is not used again while `scratch_gen` does not change.
+    pub(crate) soff: [usize; 16],
+    // The number of times that the scratch indices started again at 0.
+    pub(crate) scratch_gen: u32,
 }
 
 impl Default for Store {
@@ -179,6 +183,8 @@ impl Store {
             interns: 0,
             probes: expr::ProbeStats::default(),
             blen: [0; ids::KIND_COUNT],
+            soff: [0; 16],
+            scratch_gen: 0,
             base: NoBase,
         }
     }
@@ -229,6 +235,8 @@ impl<B: Base> Store<B> {
             interns: 0,
             probes: expr::ProbeStats::default(),
             blen,
+            soff: [0; 16],
+            scratch_gen: 0,
             base,
         }
     }
@@ -267,6 +275,8 @@ impl<B: Base> Store<B> {
             probes: expr::ProbeStats::default(),
             base,
             blen: [0; ids::KIND_COUNT],
+            soff: [0; 16],
+            scratch_gen: 0,
         };
         s.init_names();
         s.init_levels();

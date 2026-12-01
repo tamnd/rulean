@@ -10,7 +10,7 @@
 
 use alloc::vec::Vec;
 use rulean_store::hash;
-use rulean_store::{Base, Expr, ExprId, Kind, LevelId, LevelListId, Raw};
+use rulean_store::{Base, Expr, ExprId, Kind, LevelId, LevelListId, Raw, Tier};
 
 use crate::env::ConstKind;
 use crate::level;
@@ -202,6 +202,8 @@ pub struct VState {
     pub(crate) cut_hi: u32,
     /// The length of the environment at the last check. A shorter environment resets the state.
     pub(crate) env_len: usize,
+    /// The `scratch_gen` of the store at the last check. The memos and the values can keep the handles of scratch terms, such as the value of a theorem with the theorem tier. The store does not use a scratch handle again while `scratch_gen` does not change, so a change resets the state (spec perf/19.9).
+    pub(crate) scratch_gen: u32,
     pub stats: VStats,
 }
 
@@ -361,6 +363,14 @@ impl VState {
         i = 0;
         while i < self.atoms.len() {
             self.atoms[i].v = u32::MAX;
+            i += 1;
+        }
+        // The mask of a frozen term stays valid. A scratch handle can name a different term after a reset.
+        i = 0;
+        while i < self.masks.len() {
+            if self.masks[i].k != Raw::MAX && ExprId(self.masks[i].k).tier() == Tier::Scratch {
+                self.masks[i].k = Raw::MAX;
+            }
             i += 1;
         }
         self.stk.truncate(0);

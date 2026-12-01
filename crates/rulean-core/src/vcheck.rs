@@ -46,12 +46,18 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         }
         self.vs.make_ready();
         self.vs.v_grow();
-        // A shorter environment can lack a constant that a fact names.
+        // A shorter environment can lack a constant that a fact names. A new `scratch_gen` of the store can give an old scratch handle to a new term.
         let n = self.env.len();
-        if self.vs.a.full() || self.vs.a.live_bytes() > V_SESSION_BYTES || n < self.vs.env_len {
+        let g = self.st.scratch_gen();
+        if self.vs.a.full()
+            || self.vs.a.live_bytes() > V_SESSION_BYTES
+            || n < self.vs.env_len
+            || g != self.vs.scratch_gen
+        {
             self.vs.reset();
         }
         self.vs.env_len = n;
+        self.vs.scratch_gen = g;
         self.vs.bad = false;
         self.vs.depth = 0;
         self.vs.rdepth = 0;

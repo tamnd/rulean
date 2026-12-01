@@ -291,6 +291,35 @@ fn scratch_tier() {
 }
 
 #[test]
+fn a_scratch_handle_is_not_used_again_after_a_clear() {
+    let mut s = Store::new();
+    let nat = name(&mut s, "Nat");
+    let empty = s.level_list_empty();
+    let c = s.mk_const(nat, empty);
+    let g0 = s.scratch_gen();
+    s.set_scratch(true);
+    let b7 = s.mk_bvar(7);
+    let a1 = s.mk_app(c, b7);
+    assert_eq!(a1.tier(), Tier::Scratch);
+    s.clear_scratch();
+    // The next declaration makes other scratch terms. Their handles are new, and each handle gives its own term.
+    s.set_scratch(true);
+    let b8 = s.mk_bvar(8);
+    let a2 = s.mk_app(c, b8);
+    assert_eq!(a2.tier(), Tier::Scratch);
+    assert_ne!(b8, b7);
+    assert_ne!(a2, a1);
+    assert_eq!(s.node(b8), Expr::BVar(8));
+    assert_eq!(s.node(a2), Expr::App(c, b8));
+    assert_eq!(s.scratch_total(), 2);
+    // The same term in the same declaration has the same handle.
+    assert_eq!(s.mk_app(c, b8), a2);
+    assert_eq!(s.hash(a2), s.side(a2).hash);
+    s.clear_scratch();
+    assert_eq!(s.scratch_gen(), g0);
+}
+
+#[test]
 fn memory_budget_makes_the_store_full() {
     let mut s = Store::new();
     assert_eq!(s.max_bytes(), usize::MAX);

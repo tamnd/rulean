@@ -195,24 +195,24 @@ impl Nodes {
         }
     }
 
-    /// The node of the handle `x` (spec perf/17.3). The `match` is on the code field, so the arms of the kinds use the index field with no change.
+    /// The node of the handle `x` (spec perf/17.3). The `match` is on the code field, so the arms of the kinds use the index field with no change. The position of the node in the arrays is its index (`ExprId::index`) less `o`.
     #[inline(always)]
-    fn get_id(&self, x: Raw) -> Expr {
+    fn get_id(&self, x: Raw, o: usize) -> Expr {
         let i = (x & (MAX_INDEX - 1)) as usize;
         let c = low((x >> INDEX_BITS) & 0xf);
         match c {
-            0 => Expr::BVar(self.bvar[i]),
-            1 => Expr::Sort(self.sort[i]),
-            2 => Expr::Const(self.cnst[i].0, self.cnst[i].1),
-            3 => Expr::App(self.app[i].0, self.app[i].1),
-            4 => Expr::Lam(self.lam[i]),
-            5 => Expr::Pi(self.pi[i]),
-            6 => Expr::Let(self.let_[i]),
-            7 => Expr::Lit(self.lit[i]),
-            8 => Expr::Proj(self.proj[i]),
-            9 => Expr::FVar(self.fvar[i].0, self.fvar[i].1),
+            0 => Expr::BVar(self.bvar[i - o]),
+            1 => Expr::Sort(self.sort[i - o]),
+            2 => Expr::Const(self.cnst[i - o].0, self.cnst[i - o].1),
+            3 => Expr::App(self.app[i - o].0, self.app[i - o].1),
+            4 => Expr::Lam(self.lam[i - o]),
+            5 => Expr::Pi(self.pi[i - o]),
+            6 => Expr::Let(self.let_[i - o]),
+            7 => Expr::Lit(self.lit[i - o]),
+            8 => Expr::Proj(self.proj[i - o]),
+            9 => Expr::FVar(self.fvar[i - o].0, self.fvar[i - o].1),
             _ => {
-                let j = i + (((c - APP_CODE + 1) as usize) << INDEX_BITS);
+                let j = i + (((c - APP_CODE + 1) as usize) << INDEX_BITS) - o;
                 Expr::App(self.app[j].0, self.app[j].1)
             }
         }
@@ -220,13 +220,13 @@ impl Nodes {
 
     /// The side record of the handle `x`, with a `match` on the code field as in `get_id`.
     #[inline(always)]
-    fn side_id(&self, x: Raw) -> Side {
+    fn side_id(&self, x: Raw, o: usize) -> Side {
         let i = (x & (MAX_INDEX - 1)) as usize;
         let c = low((x >> INDEX_BITS) & 0xf);
         if c >= APP_CODE {
-            self.sides[Kind::App as usize][i + (((c - APP_CODE + 1) as usize) << INDEX_BITS)]
+            self.sides[Kind::App as usize][i + (((c - APP_CODE + 1) as usize) << INDEX_BITS) - o]
         } else {
-            self.sides[c as usize][i]
+            self.sides[c as usize][i - o]
         }
     }
 
@@ -583,6 +583,12 @@ impl<B: Base> Store<B> {
     }
 }
 
+/// The code field of the handle `e`: the kind, or one of the 7 codes of `App`. It is less than 16, so it is a valid position in `Store::soff`.
+#[inline(always)]
+fn code(e: ExprId) -> usize {
+    ((e.0 >> INDEX_BITS) & 0xf) as usize
+}
+
 /// Adds a node that is not in the table to the arrays of one tier, at the free slot `pos` of the walk. The index of the new handle is `off` more than its position in the arrays, where `off` is the number of frozen nodes of the kind in the base. The result is None if the array of the kind is full.
 fn push_node(
     nodes: &mut Nodes,
@@ -646,10 +652,10 @@ impl<B: Base> Store<B> {
                         self.exprs.get(k, i - n)
                     }
                 } else {
-                    self.exprs.get_id(e.0)
+                    self.exprs.get_id(e.0, 0)
                 }
             }
-            Tier::Scratch => self.scratch.get_id(e.0),
+            Tier::Scratch => self.scratch.get_id(e.0, self.soff[code(e)]),
         }
     }
 
@@ -667,10 +673,10 @@ impl<B: Base> Store<B> {
                         self.exprs.sides[k][i - n]
                     }
                 } else {
-                    self.exprs.side_id(e.0)
+                    self.exprs.side_id(e.0, 0)
                 }
             }
-            Tier::Scratch => self.scratch.side_id(e.0),
+            Tier::Scratch => self.scratch.side_id(e.0, self.soff[code(e)]),
         }
     }
 
@@ -687,11 +693,41 @@ impl<B: Base> Store<B> {
         self.use_scratch
     }
 
-    /// Removes every scratch node and puts new nodes in the frozen tier again. After this call a scratch handle is not valid. The caller must not keep one.
+    /// Removes every scratch node and puts new nodes in the frozen tier again. After this call a scratch handle is not valid.
+    ///
+    /// The next scratch nodes get new indices, after the indices of the removed nodes. Thus a cache that keeps a scratch handle across declarations does not find a different term with the same handle (spec perf/19.9). When the first index of a kind is more than half of the indices of the kind, the indices of all kinds start again at 0 and `scratch_gen` changes. A cache that keeps scratch handles must then remove them.
     pub fn clear_scratch(&mut self) {
+        let mut wrap = false;
+        let mut k = 0;
+        while k < KIND_COUNT {
+            let n = self.soff[k] + self.scratch.sides[k].len();
+            let top = if k == Kind::App as usize {
+                max_index(Kind::App)
+            } else {
+                MAX_INDEX as usize
+            };
+            self.soff[k] = n;
+            wrap = wrap || n > top / 2;
+            k += 1;
+        }
+        if wrap {
+            self.soff = [0; 16];
+            self.scratch_gen = self.scratch_gen.wrapping_add(1);
+        }
+        // The other codes of `App` have the offset of `App`.
+        k = APP_CODE as usize;
+        while k < 16 {
+            self.soff[k] = self.soff[Kind::App as usize];
+            k += 1;
+        }
         self.scratch.clear();
         self.app_memo.clear();
         self.use_scratch = false;
+    }
+
+    /// The number of times that the scratch indices started again at 0 (see `clear_scratch`). While it does not change, two scratch nodes of different declarations have different handles.
+    pub fn scratch_gen(&self) -> u32 {
+        self.scratch_gen
     }
 
     /// The number of scratch nodes of all kinds.
@@ -790,14 +826,15 @@ impl<B: Base> Store<B> {
                 push_node(&mut self.exprs, Tier::Frozen, node, h, info, fpos, off)
             }
         } else {
-            let (hit, found, pos) = probe(&self.scratch, node, h, 0, &mut self.probes);
+            let so = self.soff[node.kind() as usize];
+            let (hit, found, pos) = probe(&self.scratch, node, h, so, &mut self.probes);
             if hit {
                 return ExprId(found);
             }
             if self.grow_over_budget(Tier::Scratch, node.kind()) {
                 None
             } else {
-                push_node(&mut self.scratch, Tier::Scratch, node, h, info, pos, 0)
+                push_node(&mut self.scratch, Tier::Scratch, node, h, info, pos, so)
             }
         };
         match r {

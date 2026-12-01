@@ -4,6 +4,22 @@ All changes that a user can see are in this file. The format follows Keep a Chan
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-01
+
+### Changed
+
+- The frozen expression table takes a load of 3/4. This makes the table smaller with no loss of speed (#324).
+- Engine V gives a lambda a constant codomain when the type of the body has no local. This removes the abstraction of the body type (#326).
+- The mirror converts a constant only at its first lookup (#327).
+- The lazy delta of engine V unfolds the side of a taken branch first (#329).
+- Engine V derives a rule for a hot definition. The perf test `grind-ring-5` goes from 5.79 G to 3.15 G instructions (#332).
+- The parse reads all whole lines of the read buffer in one call. The parse of `init` goes from 8.67 G to 7.50 G instructions (#334).
+- The value check of engine V peels the lambdas of the value with the pi of the type. `init` goes from 48.69 G to 47.38 G instructions (#336).
+
+### Fixed
+
+- Engine V does not use a scratch handle again in its session after the store makes a new scratch generation. Before this fix, an old handle could point to a new term and engine V could stop with a crash (#328).
+
 ## [0.9.0] - 2026-11-30
 
 ### Changed
@@ -632,7 +648,8 @@ All changes that a user can see are in this file. The format follows Keep a Chan
 - `cargo xtask subset` checks that the core crates stay in the Aeneas subset of spec 10.6. `cargo xtask all` runs it.
 - The core crates declare `#![forbid(unsafe_code)]`.
 
-[Unreleased]: https://github.com/tamnd/rulean/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/tamnd/rulean/compare/v0.9.1...HEAD
+[0.9.1]: https://github.com/tamnd/rulean/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/tamnd/rulean/compare/v0.8.16...v0.9.0
 [0.8.16]: https://github.com/tamnd/rulean/compare/v0.8.15...v0.8.16
 [0.8.15]: https://github.com/tamnd/rulean/compare/v0.8.14...v0.8.15

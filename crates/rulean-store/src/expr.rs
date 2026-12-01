@@ -912,11 +912,21 @@ impl<B: Base> Store<B> {
         self.intern_expr(Expr::App(f, a), hash::finish(h), pack(range, flags))
     }
 
-    /// `App(f, a)` for the parse, as `mk_app_once`. When the store has no base, no scratch tier and no budget, and the array of `App` has room, the node goes into the frozen tier with one probe of the frozen table and no other test. Else this is `mk_app_once`.
+    /// True if a new frozen node does not make the frozen table grow, cross half of its slots or use its dense mode. Then `fit_frozen_table` and `grow_over_budget` do nothing for the node, also with a budget.
+    fn frozen_quiet(&self) -> bool {
+        let t = &self.exprs.table;
+        self.max_bytes == usize::MAX
+            || (self.exprs.frozen
+                && !t.is_dense()
+                && !t.grows_with(t.len() + 1)
+                && !t.crosses_half(t.len() + 1))
+    }
+
+    /// `App(f, a)` for the parse, as `mk_app_once`. When the store has no base and no scratch tier, the budget has no test to do (`frozen_quiet`), and the array of `App` has room, the node goes into the frozen tier with one probe of the frozen table and no other test. Else this is `mk_app_once`.
     pub fn load_app(&mut self, f: ExprId, a: ExprId) -> ExprId {
         if self.use_scratch
             || self.base.shared()
-            || self.max_bytes != usize::MAX
+            || !self.frozen_quiet()
             || self.full
             || f.tier() == Tier::Scratch
             || a.tier() == Tier::Scratch

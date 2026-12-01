@@ -369,3 +369,51 @@ A domain that is the same term is in the same context in the two terms, up to th
 | perf set, check | 106.85 G | 107.93 G |
 
 The perf set does not change, except `gf3-matrix-product`, which moves by up to 1.7 G from run to run with the same binary (17.31 G, 18.17 G and 19.02 G before the change). The perf set has few lambdas at the top of a value, so the peel is a small part of it.
+
+## 19.18 The study of the rivals and the build
+
+After 19.17, `init` is still about 2 times the goal of 18.5. This section gives a second study of the source of nano-lean and gruszka (spec 18.4), and a measure on rulean for each difference that the study found. Each measure is on this machine with one thread, in one batch with main. The count of main moves by up to 5% from one batch to the next, because engine V reads the free memory of the machine for its budget (19.10). So only counts of the same batch are compared.
+
+### 19.18.1 What the rivals do differently
+
+| Part | nano-lean | gruszka | rulean |
+|---|---|---|---|
+| Import | No hash-cons. The export id of a node is its handle. | No hash-cons. A proof value stays as bytes until its check. | Each node is hash-consed. |
+| Environment push | One node, and one probe of a table keyed on the value and the parent environment. A run of 64 nodes becomes one frame. | The run of the parent grows in place when the parent is the top of the run. | The flat frame of at most 64 entries is copied. |
+| Build of the Arena entry | PGO trained on `init`, with `target-cpu=native` | PGO trained on `init`, with `target-cpu=native` | `cargo build --release`, no PGO |
+
+The values, the pruned environments, the memos keyed on the environment and the session across declarations are the same method in the three checkers (19.15.4).
+
+### 19.18.2 The measures
+
+1. The environment push. A count in a local build on `init` gives 13.26 M pushes with a mean length of 4.7 entries (64% are hits), 1.41 M pushes of more than one value with a mean length of 5, 2.59 M pruned environments with a mean length of 8, 65.0 M reads with a mean index of 5, and 15 k builds above 64 entries. The environments are short, so the copies of the pushes cost at most about 1 G, which is about 2% of `init`. There are 5 reads for each push. This agrees with 19.15.3, where each design with a push of one node was slower. The push is not a cause of the gap.
+2. The hash-cons of the import. In a local build, the parse makes each `app` node with no probe and no table entry. The parse of `init` goes from 7.35 G to 6.26 G, so the probe is 1.09 G (15% of the parse, about 2.4% of `init`). The check of `init` then fails with `ExportMismatch`, because the checks of an inductive block and `expr_equal` (spec perf/11.17) need one handle for two equal terms. The gain is small and each engine uses this property, so the hash-cons stays. In time, the probe is 43% of the parse, because each probe is a cache miss, but the Arena counts instructions.
+3. The overflow checks. A build with no overflow checks gives 44.50 G on `init` and 81.91 G on `std`, against 44.88 G and 82.01 G for main. The difference is less than 1%, so the release profile keeps the checks.
+4. `target-cpu=native`. With the same profile, `init` is 40.76 G with this flag and 40.58 G without it. The flag gives nothing on this machine, so rulean does not use it, and a release binary runs on each CPU of its target.
+5. PGO. The table gives the count of each build.
+
+| Build | `init` | `std` | perf set |
+|---|---|---|---|
+| main | 44.55 G | 82.06 G | 105.33 G |
+| PGO, trained on `init` and the perf set | 39.87 G | 72.98 G | 92.72 G |
+| PGO, trained on the Arena tarball | 40.86 G | 74.38 G | 92.84 G |
+
+PGO gives 8% to 12% on each input, and each verdict stays the same. The Arena tarball does not have `init`, so its profile is about 1 G worse on `init`.
+
+### 19.18.3 The inclusive profile
+
+The self profile of 19.15.4 has no hot function. The inclusive profile of `init` at main counts each function once for each sample where the function is on the stack. The value check is 71%, `v_eval` is 38% and `v_eq` is 32%. Under `v_eq`, `v_eval` is 57%, `v_eq_binder` is 34% and `v_unfold` is 23%. So most of the cost of an equality is the evaluation of the two bodies of a binder under a new local, as in 19.15.2.
+
+### 19.18.4 The decision
+
+The study finds no single cause of the gap in the check. Each measured difference of the method is at most about 2.4% of `init`. The one large difference is the build: the Arena entries of both rivals use PGO, and the entry of rulean does not.
+
+So rulean builds with PGO:
+
+- `scripts/pgo-build.sh` builds an instrumented rulean, checks each export of the Arena tarball with `--profile v4.35 --threads 1`, merges the counts, and builds rulean again with the profile. The tarball is the download of `scripts/arena-fetch.sh`. A hosted copy of `init` would give about 1 G more on `init`, but it is one more file to keep, so it is not used now.
+- The Arena entry (`docs/arena/rulean.yaml`) builds with this script.
+- The release workflow has a job that makes one profile for each target. The two builders of the target use that profile, so the job verify still compares two builds of the same input (spec 12.6). The profile is a release asset, so a person can build the same binary again.
+
+PGO changes only the choices of the optimizer, such as the inlining and the order of the blocks. It does not change the meaning of the program, so the tests of the code are tests of the PGO binary. The release workflow runs the tests before the build with the profile.
+
+The counts of the rivals in 18.4 are builds with no PGO. So PGO puts rulean on the same build as the rivals in the Arena, and it does not close the gap of 18.5 by itself.

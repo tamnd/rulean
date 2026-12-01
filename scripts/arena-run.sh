@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The entry of rulean in the Lean Kernel Arena (spec 09.5). The Arena runs it as `scripts/arena-run.sh "$IN"` after `cargo build --release --locked --bin rulean`.
+# The entry of rulean in the Lean Kernel Arena (spec 09.5). The Arena runs it as `scripts/arena-run.sh "$IN"` after `scripts/pgo-build.sh`, which builds target/release/rulean with PGO (spec perf/19.18).
 #
 # Usage: scripts/arena-run.sh EXPORT [RULEAN]
 #

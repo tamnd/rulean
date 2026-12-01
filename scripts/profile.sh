@@ -3,7 +3,7 @@
 #
 # Usage: scripts/profile.sh MODULE OUT [RULEAN]
 #
-# MODULE is a module of the release, or an Arena test such as perf/magma-list-deep-n21. For an Arena test, ARENA_DIR must be the directory of scripts/arena-fetch.sh, and the script uses the export of the test and does not run leanexport. ENGINE selects the engine of `rulean check`, R by default. ENGINE=parse runs `rulean check --parse-only`, which parses the export and checks nothing.
+# MODULE is a module of the release, or an Arena test such as perf/magma-list-deep-n21. For an Arena test, ARENA_DIR must be the directory of scripts/arena-fetch.sh, and the script uses the export of the test and does not run leanexport. ENGINE selects the engine of `rulean check`, R by default. ENGINE=default gives no `--engine` option, so the check uses the engine order of a plain `rulean check`, as in the Arena. ENGINE=parse runs `rulean check --parse-only`, which parses the export and checks nothing.
 #
 # The script exports MODULE with leanexport, runs `rulean check` with one thread under valgrind, and writes the profile and its annotation to the directory OUT. The `leanexport` of the release must be on PATH. RULEAN is the rulean binary, and the default is target/release/rulean. TOOL selects the valgrind tool: callgrind (the default) gives the cost of each function with the cost of the functions that it calls, and cachegrind is about two times faster and gives only the cost of each function. The counts are instructions, as the Arena counts, but the machine is not the Arena machine.
 
@@ -24,6 +24,8 @@ trap 'rm -rf "$work"' EXIT
 
 if [ "$engine" = parse ]; then
   mode=(--parse-only)
+elif [ "$engine" = default ]; then
+  mode=()
 else
   mode=(--engine "$engine")
 fi

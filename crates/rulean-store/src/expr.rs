@@ -912,6 +912,36 @@ impl<B: Base> Store<B> {
         self.intern_expr(Expr::App(f, a), hash::finish(h), pack(range, flags))
     }
 
+    /// `App(f, a)` for the parse, as `mk_app_once`. When the store has no base, no scratch tier and no budget, and the array of `App` has room, the node goes into the frozen tier with one probe of the frozen table and no other test. Else this is `mk_app_once`.
+    pub fn load_app(&mut self, f: ExprId, a: ExprId) -> ExprId {
+        if self.use_scratch
+            || self.base.shared()
+            || self.max_bytes != usize::MAX
+            || self.full
+            || f.tier() == Tier::Scratch
+            || a.tier() == Tier::Scratch
+            || self.exprs.count(Kind::App) + 1 >= max_index(Kind::App)
+        {
+            return self.mk_app_once(f, a);
+        }
+        let sf = self.exprs.side_id(f.0, 0);
+        let sa = self.exprs.side_id(a.0, 0);
+        let h = hash::finish(hash::mix(hash::mix(seed(Kind::App), sf.hash), sa.hash));
+        let range = max32(sf.info & SATURATED, sa.info & SATURATED);
+        let info = pack(range, ((sf.info | sa.info) >> 24) as u8);
+        let node = Expr::App(f, a);
+        self.interns += 1;
+        let (hit, found, pos) = probe(&self.exprs, node, h, 0, &mut self.probes);
+        if hit {
+            return ExprId(found);
+        }
+        let id = ExprId::new(Tier::Frozen, Kind::App, self.exprs.count(Kind::App) as Raw);
+        self.exprs.app.push((f, a));
+        self.exprs.sides[Kind::App as usize].push(Side { hash: h, info });
+        self.exprs.table.put(pos, h, id.0);
+        id
+    }
+
     /// Allocates the front cache of `mk_app` if it fits in the memory budget, and gives true if the cache is ready. The cache is only a speed-up, so with a small budget the store works without it.
     #[inline(never)]
     fn app_memo_fits(&mut self) -> bool {

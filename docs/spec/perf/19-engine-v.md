@@ -348,3 +348,24 @@ These designs come from the measures above. None of them is measured yet.
 3. The parse can put the nodes into the table in one pass after the last line, or only when the check makes its first term, because the probe of the parse finds no equal node.
 
 Each design is a PR with the measures of the perf set, `init` and `std`. A design that does not make the default engine faster is not merged.
+
+## 19.17 The peel of the value check
+
+The value check of a declaration tests that the type of the value is equal to the declared type. Before this change, engine V inferred the type of the full value. For each lambda of the value, engine V checked the domain, inferred the body under a local and made a pi value. Then `v_eq` compared the pi value with the value of the declared type, one binder at a time, and each step evaluated the two bodies again under a new local.
+
+The value of a definition or a theorem usually starts with a lambda for each pi of its type, and the domain of each lambda is often the same term as the domain of the pi. The type check of the declared type already checked these domains. nano-lean (spec 18.4) uses this in its value check, and engine V now does the same:
+
+1. While the value is a lambda and the type is a pi, engine V takes both binders together. One local, with the lambda domain as its type, is the variable of both bodies.
+2. If the lambda domain is not the same term as the pi domain, engine V checks that the lambda domain is a type, and keeps the two domains for step 4.
+3. Engine V infers the type of the remaining body of the value, and evaluates the remaining body of the type in the same environment.
+4. Each kept lambda domain must be equal to its pi domain, and the inferred type must be equal to the value of the body of the type.
+
+A domain that is the same term is in the same context in the two terms, up to the earlier domains. Each earlier domain is the same term or is compared in step 4, so the check is the check of `infer` and `is_def_eq` on the full terms. Engine V never rejects (19.11), so a false result of a step gives the declaration to engine R and does not change a verdict.
+
+| Run | Before | Peel |
+|---|---|---|
+| `init`, check | 48.69 G | 47.38 G |
+| `std`, check | 88.50 G | 86.12 G |
+| perf set, check | 106.85 G | 107.93 G |
+
+The perf set does not change, except `gf3-matrix-product`, which moves by up to 1.7 G from run to run with the same binary (17.31 G, 18.17 G and 19.02 G before the change). The perf set has few lambdas at the top of a value, so the peel is a small part of it.

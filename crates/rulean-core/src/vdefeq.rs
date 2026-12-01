@@ -735,15 +735,46 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             return true;
         }
         // Two bodies that are the same term after the substitution need no eval (spec perf/19.21).
-        if c1.typed == c2.typed
-            && self.v_same_body(c1.body, c1.env, c1.sub, c2.body, c2.env, c2.sub)
-        {
+        self.vs.xc[0] += 1;
+        self.vs.why_code = u32::MAX;
+        let tyd = c1.typed == c2.typed;
+        if tyd && self.v_same_body(c1.body, c1.env, c1.sub, c2.body, c2.env, c2.sub) {
+            self.vs.xc[1] += 1;
             return true;
         }
+        let code = if !tyd {
+            510
+        } else if self.vs.why_code == u32::MAX {
+            511
+        } else {
+            self.vs.why_code as usize
+        };
+        if self.vs.why_w.is_empty() {
+            self.vs.why_w = alloc::vec![0; 512];
+            self.vs.why_n = alloc::vec![0; 512];
+        }
+        let outer = self.vs.bin_nest == 0;
+        self.vs.bin_nest += 1;
+        let w0 = self.vs.stats.work();
         let x = self.v_local(d, d1);
         let b1 = self.v_inst_any(c1, x, d + 1);
         let b2 = self.v_inst_any(c2, x, d + 1);
-        self.v_eq(b1, b2, d + 1)
+        let r = self.v_eq(b1, b2, d + 1);
+        self.vs.bin_nest -= 1;
+        self.vs.xc[2] += 1;
+        if r {
+            self.vs.xc[3] += 1;
+        }
+        if outer {
+            let w = self.vs.stats.work() - w0;
+            self.vs.xc[4] += w;
+            self.vs.xc[5] += 1;
+            if r {
+                self.vs.why_w[code] += w;
+                self.vs.why_n[code] += 1;
+            }
+        }
+        r
     }
 
     fn v_eq_head(&mut self, h1: VHead, h2: VHead, d: u32) -> bool {

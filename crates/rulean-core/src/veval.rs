@@ -226,6 +226,11 @@ pub struct VState {
     /// The level of the sort of the last type that `v_check_type` accepted. `check_constant_val` clears it before the type check, so it is `None` if engine V did not accept the type of the current constant.
     pub(crate) type_level: Option<LevelId>,
     pub(crate) try_nest: u32,
+    pub bin_nest: u32,
+    pub why_code: u32,
+    pub why_w: Vec<u64>,
+    pub why_n: Vec<u64>,
+    pub xc: [u64; 8],
     pub stats: VStats,
 }
 

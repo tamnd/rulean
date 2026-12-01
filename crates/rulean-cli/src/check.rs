@@ -573,6 +573,14 @@ fn check_sequential(
             v.accepted,
             v.declined
         );
+        eprintln!("XC {:?}", c.vs.xc);
+        let mut i = 0;
+        while i < c.vs.why_w.len() {
+            if c.vs.why_n[i] > 0 {
+                eprintln!("WHY {} n {} w {}", i, c.vs.why_n[i], c.vs.why_w[i]);
+            }
+            i += 1;
+        }
     }
     rep.steps = c.steps + c.vs.stats.work();
     rep.interns = c.st.interns();

@@ -30,9 +30,48 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         self.same_tm(e1, n1, s1, 1, e2, n2, s2, 1)
     }
 
+    fn why(&mut self, code: usize) {
+        if self.vs.why_code == u32::MAX {
+            self.vs.why_code = code as u32;
+        }
+    }
+
+    fn tk(&self, e: ExprId) -> usize {
+        match self.st.node(e) {
+            Expr::BVar(_) => 0,
+            Expr::Sort(_) => 1,
+            Expr::Const(..) => 2,
+            Expr::App(..) => 3,
+            Expr::Lam(_) => 4,
+            Expr::Pi(_) => 5,
+            Expr::Let(_) => 6,
+            Expr::Lit(_) => 7,
+            Expr::Proj(_) => 8,
+            _ => 9,
+        }
+    }
+
+    fn vk(&self, v: VId) -> usize {
+        if v == VId::NONE {
+            return 9;
+        }
+        match self.vs.a.node(v) {
+            VNode::Sort(_) => 0,
+            VNode::Pi(..) => 1,
+            VNode::Lam(..) => 2,
+            VNode::Neu(..) => 3,
+            VNode::Small(..) => 4,
+            VNode::Lit(_) => 5,
+            VNode::Big(_) => 6,
+            VNode::Susp(..) => 7,
+            _ => 8,
+        }
+    }
+
     /// One step of the fuel. False if the fuel is spent or engine V stopped.
     fn same_step(&mut self) -> bool {
         if self.vs.same_fuel == 0 || self.vs.bad {
+            self.why(500);
             return false;
         }
         self.vs.same_fuel -= 1;
@@ -54,7 +93,11 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             (_, VNode::Susp(e2, n2, s2)) => self.same_val_tm(a, e2, n2, s2, 0),
             (VNode::Neu(h1, p1), VNode::Neu(h2, p2)) => {
                 let n = self.vs.a.spine_len(p1);
-                n == self.vs.a.spine_len(p2) && self.same_head(h1, h2) && self.same_args(p1, p2, n)
+                if n != self.vs.a.spine_len(p2) {
+                    self.why(480);
+                    return false;
+                }
+                self.same_head(h1, h2) && self.same_args(p1, p2, n)
             }
             (VNode::Pi(d1, c1), VNode::Pi(d2, c2)) | (VNode::Lam(d1, c1), VNode::Lam(d2, c2)) => {
                 c1.typed == c2.typed
@@ -63,9 +106,17 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
                         || self.same_tm(c1.body, c1.env, c1.sub, 1, c2.body, c2.env, c2.sub, 1))
             }
             (VNode::Sort(l1), VNode::Sort(l2)) => {
-                level::is_equivalent(&mut self.st, &mut self.lc, l1, l2)
+                let r = level::is_equivalent(&mut self.st, &mut self.lc, l1, l2);
+                if !r {
+                    self.why(481);
+                }
+                r
             }
-            _ => false,
+            _ => {
+                let c = 320 + self.vk(a) * 16 + self.vk(b);
+                self.why(c);
+                false
+            }
         }
     }
 
@@ -84,14 +135,30 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
 
     fn same_head(&mut self, h1: VHead, h2: VHead) -> bool {
         match (h1, h2) {
-            (VHead::Local(..), VHead::Local(..)) => h1 == h2,
+            (VHead::Local(..), VHead::Local(..)) => {
+                if h1 != h2 {
+                    self.why(482);
+                }
+                h1 == h2
+            }
             (VHead::Const(c1, l1), VHead::Const(c2, l2)) => {
-                c1 == c2 && (l1 == l2 || self.is_def_eq_levels(l1, l2))
+                if c1 != c2 {
+                    self.why(483);
+                    return false;
+                }
+                let r = l1 == l2 || self.is_def_eq_levels(l1, l2);
+                if !r {
+                    self.why(484);
+                }
+                r
             }
             (VHead::Proj(s1, i1, w1), VHead::Proj(s2, i2, w2)) => {
                 s1 == s2 && i1 == i2 && self.same_val(w1, w2)
             }
-            _ => false,
+            _ => {
+                self.why(485);
+                false
+            }
         }
     }
 
@@ -124,7 +191,11 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
                 l1 == l2 || level::is_equivalent(&mut self.st, &mut self.lc, l1, l2)
             }
             (VNode::Lit(l1), Expr::Lit(l2)) => l1 == l2,
-            _ => false,
+            _ => {
+                let c = 160 + self.vk(a) * 16 + self.tk(e);
+                self.why(c);
+                false
+            }
         }
     }
 
@@ -146,6 +217,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         match self.st.node(e) {
             Expr::App(f, x) => {
                 if r == 0 {
+                    self.why(486);
                     return false;
                 }
                 let a = self.vs.a.spine_arg(p, r - 1);
@@ -169,7 +241,14 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
                     _ => false,
                 }
             }
-            _ => r == 0 && self.same_head_tm(h, e, n, s, k),
+            _ => {
+                if r != 0 {
+                    let c = 240 + self.tk(e);
+                    self.why(c);
+                    return false;
+                }
+                self.same_head_tm(h, e, n, s, k)
+            }
         }
     }
 
@@ -177,15 +256,24 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         match (h, self.st.node(e)) {
             (VHead::Const(c1, l1), Expr::Const(c2, l2)) => {
                 if c1 != c2 {
+                    self.why(487);
                     return false;
                 }
                 let l2 = self.v_levels(l2, s);
-                l1 == l2 || self.is_def_eq_levels(l1, l2)
+                let r = l1 == l2 || self.is_def_eq_levels(l1, l2);
+                if !r {
+                    self.why(488);
+                }
+                r
             }
             (VHead::Proj(s1, i1, w), Expr::Proj(pn)) => {
                 s1 == pn.struct_name && i1 == pn.index && self.same_val_tm(w, pn.expr, n, s, k)
             }
-            _ => false,
+            _ => {
+                let c = 256 + self.tk(e);
+                self.why(c);
+                false
+            }
         }
     }
 
@@ -236,11 +324,17 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             }
             (Expr::Sort(l1), Expr::Sort(l2)) => self.same_level(l1, s1, l2, s2),
             (Expr::Const(c1, ls1), Expr::Const(c2, ls2)) => {
-                c1 == c2 && {
-                    let a = self.v_levels(ls1, s1);
-                    let b = self.v_levels(ls2, s2);
-                    a == b || self.is_def_eq_levels(a, b)
+                if c1 != c2 {
+                    self.why(489);
+                    return false;
                 }
+                let a = self.v_levels(ls1, s1);
+                let b = self.v_levels(ls2, s2);
+                let r = a == b || self.is_def_eq_levels(a, b);
+                if !r {
+                    self.why(490);
+                }
+                r
             }
             (Expr::App(f1, a1), Expr::App(f2, a2)) => {
                 self.same_tm(a1, n1, s1, k1, a2, n2, s2, k2)
@@ -256,7 +350,11 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
                     && p1.index == p2.index
                     && self.same_tm(p1.expr, n1, s1, k1, p2.expr, n2, s2, k2)
             }
-            _ => false,
+            _ => {
+                let c = self.tk(e1) * 16 + self.tk(e2);
+                self.why(c);
+                false
+            }
         }
     }
 

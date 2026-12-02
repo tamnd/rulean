@@ -734,7 +734,27 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         if bcap < bytes {
             self.vs.bytes_end = bcap;
         }
+        let w0 = self.vs.stats.work();
         let r = self.v_eq_struct(a, b, d);
+        let w = self.vs.stats.work() - w0;
+        if w > self.vs.stats.rw[0] {
+            self.vs.stats.rw[0] = w;
+            let (ha, la) = match self.vs.a.node(a) {
+                VNode::Neu(VHead::Const(c, _), sp) => (u64::from(c.0), self.vs.a.spine_len(sp) as u64),
+                VNode::Neu(_, sp) => (u64::MAX, self.vs.a.spine_len(sp) as u64),
+                _ => (u64::MAX - 1, 0),
+            };
+            let (hb, lb) = match self.vs.a.node(b) {
+                VNode::Neu(VHead::Const(c, _), sp) => (u64::from(c.0), self.vs.a.spine_len(sp) as u64),
+                VNode::Neu(_, sp) => (u64::MAX, self.vs.a.spine_len(sp) as u64),
+                _ => (u64::MAX - 1, 0),
+            };
+            self.vs.stats.rw[1] = ha;
+            self.vs.stats.rw[2] = hb;
+            self.vs.stats.rw[3] = la;
+            self.vs.stats.rw[4] = lb;
+            self.vs.stats.rw[5] = u64::from(r);
+        }
         self.vs.work_end = end;
         self.vs.bytes_end = bytes;
         r && !self.vs.bad

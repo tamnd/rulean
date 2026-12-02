@@ -553,6 +553,12 @@ fn check_sequential(
     rep.f_stats = c.f_stats;
     rep.v_stats = c.vs.stats;
     eprintln!("GWHY {:?}", c.vs.stats.gw);
+    {
+        let r = c.vs.stats.rw;
+        let na = if r[1] < u64::from(u32::MAX) { name_text(c, rulean_store::NameId(r[1] as u32)) } else { format!("{}", r[1]) };
+        let nb = if r[2] < u64::from(u32::MAX) { name_text(c, rulean_store::NameId(r[2] as u32)) } else { format!("{}", r[2]) };
+        eprintln!("RWHY work {} a {} ({}) b {} ({}) r {}", r[0], na, r[3], nb, r[4], r[5]);
+    }
     rep.steps = c.steps + c.vs.stats.work();
     rep.interns = c.st.interns();
     rep.probes = c.st.probe_stats();

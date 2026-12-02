@@ -84,6 +84,8 @@ pub struct VStats {
     pub work_hi: u64,
     /// Measure only: the exits of `v_eq_ground`.
     pub gw: [u64; 10],
+    /// Measure only: the retry with the most work: work, head of a, head of b, spine lengths.
+    pub rw: [u64; 6],
 }
 
 impl VStats {

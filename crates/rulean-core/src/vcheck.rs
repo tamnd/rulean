@@ -67,6 +67,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         self.vs.check_end = self.vs.work_start + V_WORK;
         self.vs.work_end = self.vs.check_end;
         self.vs.stk.truncate(0);
+        self.vs.stats.site = 62;
         true
     }
 
@@ -81,7 +82,10 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             }
         } else {
             self.vs.stats.declined += 1;
+            let k = self.vs.stats.site as usize;
+            self.vs.stats.sites[k / 8][k % 8] += 1;
         }
+        self.vs.stats.site = 62;
         self.vs.bad = false;
         self.vs.depth = 0;
         self.vs.rdepth = 0;
@@ -111,7 +115,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
                     if a.dom != b.dom {
                         let s = self.v_infer(a.dom, env, VSub::ID, d, true);
                         if self.v_sort_level(s).is_none() {
-                            self.v_stop();
+                            self.v_stop_at(1);
                         }
                     }
                     let dom = self.v_eval_arg(a.dom, env, VSub::ID);

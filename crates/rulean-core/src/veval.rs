@@ -81,6 +81,9 @@ pub struct VStats {
     pub fires: u64,
     /// The largest work count of one check that engine V accepted.
     pub work_hi: u64,
+    /// Measure only: the first stop site of each declined check, and the site of the current check.
+    pub sites: [[u64; 8]; 8],
+    pub site: u32,
 }
 
 impl VStats {
@@ -454,6 +457,14 @@ fn low_bits(n: u32) -> u64 {
 impl<S: Source<B>, B: Base> Checker<S, B> {
     /// Stops engine V. Engine R then checks the declaration.
     pub(crate) fn v_stop(&mut self) -> VId {
+        self.v_stop_at(63)
+    }
+
+    /// Measure only: a stop with its site.
+    pub(crate) fn v_stop_at(&mut self, n: u32) -> VId {
+        if !self.vs.bad {
+            self.vs.stats.site = n;
+        }
         self.vs.bad = true;
         VId::NONE
     }
@@ -466,7 +477,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         if self.vs.work_end == self.vs.check_end {
             self.vs.stats.fuel_stops += 1;
         }
-        self.v_stop();
+        self.v_stop_at(4);
         true
     }
 
@@ -524,7 +535,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             return self.v_eval_atom(e, sub);
         }
         if self.vs.depth >= V_MAX_DEPTH {
-            return self.v_stop();
+            return self.v_stop_at(5);
         }
         // A closed term has one memo entry. An open term has the full environment in its key, and a miss looks at the last result of the term with the same substitution.
         let range = self.st.loose_range(e);
@@ -599,10 +610,10 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             Expr::BVar(i) => {
                 let v = self.vs.a.env_get(env, i);
                 if v == VId::NONE {
-                    return self.v_stop();
+                    return self.v_stop_at(6);
                 }
                 match self.vs.a.node(v) {
-                    VNode::Hole => self.v_stop(),
+                    VNode::Hole => self.v_stop_at(7),
                     _ => v,
                 }
             }
@@ -641,7 +652,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
                 let v = self.v_eval(p.expr, env, sub);
                 self.v_proj(p.struct_name, p.index, v)
             }
-            Expr::FVar(..) => self.v_stop(),
+            Expr::FVar(..) => self.v_stop_at(8),
         }
     }
 
@@ -860,7 +871,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         let n = range - shift;
         let len = self.vs.a.env_len(env);
         if len < n {
-            self.v_stop();
+            self.v_stop_at(9);
             return env;
         }
         let need = self.v_mask(e) >> shift;
@@ -960,14 +971,14 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         match self.vs.a.node(fw) {
             VNode::Lam(_, clo) => self.v_inst(clo, a),
             VNode::Neu(h, sp) => self.vs.a.mk_neu(h, sp, &[a]),
-            _ => self.v_stop(),
+            _ => self.v_stop_at(10),
         }
     }
 
     /// The body of the closure with `a` as its variable. A typed closure gives the type of its body, and engine V must infer it, so this function does not take a typed closure.
     pub(crate) fn v_inst(&mut self, clo: VClo, a: VId) -> VId {
         if clo.typed {
-            return self.v_stop();
+            return self.v_stop_at(11);
         }
         let env = if self.st.loose_range(clo.body) == 0 {
             VEnv::NIL
@@ -1030,7 +1041,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         let (c, ls) = self.vs.a.sub(sub);
         let s = self.env.find(c);
         if s == 0 {
-            self.v_stop();
+            self.v_stop_at(12);
             return l;
         }
         let items = self.take_levels(ls);

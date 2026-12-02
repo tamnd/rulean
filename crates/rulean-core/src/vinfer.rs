@@ -65,7 +65,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         match self.vs.a.node(w) {
             VNode::Sort(l) => Some(l),
             _ => {
-                self.v_stop();
+                self.v_stop_at(13);
                 None
             }
         }
@@ -80,7 +80,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         match self.vs.a.node(w) {
             VNode::Pi(dom, clo) => Some((dom, clo)),
             _ => {
-                self.v_stop();
+                self.v_stop_at(14);
                 None
             }
         }
@@ -90,13 +90,13 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
     pub(crate) fn v_const_type(&mut self, c: NameId, ls: LevelListId) -> VId {
         let s = self.env.find(c);
         if s == 0 {
-            return self.v_stop();
+            return self.v_stop_at(15);
         }
         let info = self.env.at(s);
         let ty = info.ty;
         let np = info.lparams.len();
         if self.st.level_list_items(ls).len() != np {
-            return self.v_stop();
+            return self.v_stop_at(16);
         }
         let sub = self.v_sub_of(c, ls, np);
         self.v_eval(ty, VEnv::NIL, sub)
@@ -111,7 +111,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             return self.v_infer_bvar(env, i, d);
         }
         if self.vs.depth >= crate::veval::V_MAX_DEPTH {
-            return self.v_stop();
+            return self.v_stop_at(17);
         }
         let range = self.st.loose_range(e);
         let env = if range == 0 { VEnv::NIL } else { env };
@@ -173,7 +173,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
     fn v_infer_bvar(&mut self, env: VEnv, i: u32, d: u32) -> VId {
         let v = self.vs.a.env_get(env, i);
         if v == VId::NONE {
-            return self.v_stop();
+            return self.v_stop_at(18);
         }
         match self.vs.a.node(v) {
             VNode::Neu(VHead::Local(_, ty, _), sp) => {
@@ -183,7 +183,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
                     self.v_type(v, d)
                 }
             }
-            VNode::Hole => self.v_stop(),
+            VNode::Hole => self.v_stop_at(19),
             _ => self.v_type(v, d),
         }
     }
@@ -193,7 +193,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             Expr::BVar(i) => self.v_infer_bvar(env, i, d),
             Expr::Sort(l) => {
                 if check && self.v_level_undef(l) {
-                    return self.v_stop();
+                    return self.v_stop_at(20);
                 }
                 let l = self.v_level(l, sub);
                 let l1 = self.st.level_succ(l);
@@ -256,7 +256,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
                 if check {
                     let tv = self.v_infer(l.value, env, sub, d, true);
                     if !self.v_eq(tv, ty, d) {
-                        return self.v_stop();
+                        return self.v_stop_at(21);
                     }
                 }
                 let val = self.v_eval_arg(l.value, env, sub);
@@ -274,7 +274,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
                 let ev = self.v_eval(p.expr, env, sub);
                 self.v_proj_type(p.struct_name, p.index, ev, te, d)
             }
-            Expr::FVar(..) => self.v_stop(),
+            Expr::FVar(..) => self.v_stop_at(22),
         }
     }
 
@@ -286,14 +286,14 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
     fn v_infer_const(&mut self, c: NameId, ls: LevelListId, sub: VSub, check: bool) -> VId {
         let s = self.env.find(c);
         if s == 0 {
-            return self.v_stop();
+            return self.v_stop_at(23);
         }
         if check {
             let info = self.env.at(s);
             let unsafe_use = info.is_unsafe() && self.safety != Safety::Unsafe;
             let partial_use = info.is_partial_defn() && self.safety == Safety::Safe;
             if unsafe_use || partial_use {
-                return self.v_stop();
+                return self.v_stop_at(24);
             }
             let n = self.st.level_list_items(ls).len();
             let mut i = 0;
@@ -304,7 +304,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
                 i += 1;
             }
             if undef {
-                return self.v_stop();
+                return self.v_stop_at(25);
             }
         }
         let ls = self.v_levels(ls, sub);
@@ -315,7 +315,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         match l {
             Literal::Nat(n) => {
                 if check && Self::nat_size(self.st.nat(n)) > self.nat_max {
-                    return self.v_stop();
+                    return self.v_stop_at(26);
                 }
                 let t = self.b.e_nat;
                 self.v_eval(t, VEnv::NIL, VSub::ID)
@@ -358,7 +358,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
                 if check {
                     let ta = self.v_infer(a, env, sub, d, true);
                     if !self.v_eq(ta, dom, d) {
-                        self.v_stop();
+                        self.v_stop_at(27);
                     }
                 }
                 let av = if reads {
@@ -497,7 +497,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             VNode::Sort(l) => level::normalizes_to_zero(&self.st, l),
             _ => {
                 // Engine R gives `TypeExpected` here (`ensure_sort`), so engine V must not decide.
-                self.v_stop();
+                self.v_stop_at(28);
                 false
             }
         }
@@ -514,14 +514,14 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         }
         let (iname, ls, sp) = match self.vs.a.node(tw) {
             VNode::Neu(VHead::Const(c, ls), sp) => (c, ls, sp),
-            _ => return self.v_stop(),
+            _ => return self.v_stop_at(29),
         };
         if iname != sname {
-            return self.v_stop();
+            return self.v_stop_at(30);
         }
         let s = self.env.find(iname);
         if s == 0 {
-            return self.v_stop();
+            return self.v_stop_at(31);
         }
         let (np, ni, ctor) = match &self.env.at(s).kind {
             ConstKind::Induct(info) => {
@@ -534,7 +534,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             _ => (0, 0, self.st.anon()),
         };
         if ctor == self.st.anon() || self.vs.a.spine_len(sp) != np + ni {
-            return self.v_stop();
+            return self.v_stop_at(32);
         }
         let is_prop = self.v_is_prop(tw, d);
         let b = self.vs.stk.len();
@@ -548,7 +548,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
                     r = self.v_inst_any(clo, a, d);
                 }
                 None => {
-                    self.v_stop();
+                    self.v_stop_at(33);
                 }
             }
             k += 1;
@@ -560,7 +560,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
                 Some((dom, clo)) => {
                     let a = if clo.reads {
                         if is_prop && !self.v_is_prop(dom, d) {
-                            self.v_stop();
+                            self.v_stop_at(34);
                         }
                         self.v_proj(sname, j, ev)
                     } else {
@@ -571,17 +571,17 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
                     }
                 }
                 None => {
-                    self.v_stop();
+                    self.v_stop_at(35);
                 }
             }
             j += 1;
         }
         let dom = match self.v_pi(r) {
             Some((dom, _)) => dom,
-            None => return self.v_stop(),
+            None => return self.v_stop_at(36),
         };
         if is_prop && !self.v_is_prop(dom, d) {
-            return self.v_stop();
+            return self.v_stop_at(37);
         }
         if self.vs.bad { VId::NONE } else { dom }
     }
@@ -597,7 +597,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             return m;
         }
         if self.vs.depth >= crate::veval::V_MAX_DEPTH {
-            return self.v_stop();
+            return self.v_stop_at(38);
         }
         self.vs.depth += 1;
         let r = self.v_type_node(v, d);
@@ -651,7 +651,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
                 };
                 self.v_type_spine(ht, sp, d)
             }
-            _ => self.v_stop(),
+            _ => self.v_stop_at(39),
         }
     }
 

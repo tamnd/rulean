@@ -54,7 +54,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             return self.vs.eqs[slot].r == 1;
         }
         if self.vs.depth >= V_MAX_DEPTH || self.vs.rdepth >= V_RED_DEPTH {
-            self.v_stop();
+            self.v_stop_at(2);
             return false;
         }
         if self.v_spent() {
@@ -115,7 +115,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             } else if self.vs.bad || (hx == 0 && hy == 0) {
                 done = true;
             } else if steps >= DELTA_STEPS {
-                self.v_stop();
+                self.v_stop_at(3);
                 done = true;
             } else {
                 steps += 1;

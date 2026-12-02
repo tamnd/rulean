@@ -552,6 +552,13 @@ fn check_sequential(
     }
     rep.f_stats = c.f_stats;
     rep.v_stats = c.vs.stats;
+    let mut k = 0;
+    while k < 64 {
+        if c.vs.stats.sites[k / 8][k % 8] > 0 {
+            eprintln!("VWHY site {} count {}", k, c.vs.stats.sites[k / 8][k % 8]);
+        }
+        k += 1;
+    }
     rep.steps = c.steps + c.vs.stats.work();
     rep.interns = c.st.interns();
     rep.probes = c.st.probe_stats();

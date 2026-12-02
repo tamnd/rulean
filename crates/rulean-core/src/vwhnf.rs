@@ -33,7 +33,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             return m;
         }
         if self.vs.depth >= V_MAX_DEPTH || self.vs.rdepth >= V_RED_DEPTH {
-            return self.v_stop();
+            return self.v_stop_at(45);
         }
         self.vs.depth += 1;
         self.vs.rdepth += 1;
@@ -121,7 +121,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         }
         if self.vs.fuel == 0 || self.vs.a.live_bytes() > V_CHECK_BYTES {
             self.vs.stats.fuel_stops += 1;
-            return self.v_stop();
+            return self.v_stop_at(46);
         }
         self.vs.fuel -= 1;
         self.vs.stats.unfolds += 1;
@@ -183,7 +183,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             return m;
         }
         if self.vs.depth >= V_MAX_DEPTH || self.vs.rdepth >= V_RED_DEPTH {
-            return self.v_stop();
+            return self.v_stop_at(47);
         }
         if self.v_spent() {
             return VId::NONE;

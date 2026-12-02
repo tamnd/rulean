@@ -89,7 +89,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         if major == VId::NONE {
             // With `no_whnf_prop_major`, engine R does not reduce a major premise that is a proof. A value of engine V is already evaluated, so engine V cannot follow this rule.
             if self.flags.no_whnf_prop_major && !self.major_not_prop(slot, r.major_idx) {
-                return self.v_stop();
+                return self.v_stop_at(40);
             }
             major = self.v_whnf(m0);
         }
@@ -480,7 +480,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
     /// A literal result whose size engine R checks. A literal above the bound is a fault of engine R, so engine V stops.
     fn v_nat_sized(&mut self, r: Nat) -> VId {
         if Self::nat_size(&r) > self.nat_max {
-            return self.v_stop();
+            return self.v_stop_at(41);
         }
         self.v_nat_lit(r)
     }
@@ -495,7 +495,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             }
             let k = match self.v_nat_ref(n2, &zero).to_u64() {
                 Some(k) if k <= COUNT_MAX => k,
-                _ => return self.v_stop(),
+                _ => return self.v_stop_at(42),
             };
             let size = Self::nat_size(v1);
             if op == NAT_POW {
@@ -504,13 +504,13 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
                     && k != 0
                     && size > self.nat_max / k
                 {
-                    return self.v_stop();
+                    return self.v_stop_at(43);
                 }
                 let r = self.v_nat_ref(n1, &zero).pow(k);
                 return self.v_nat_lit(r);
             }
             if size + k / 8 + 1 > self.nat_max {
-                return self.v_stop();
+                return self.v_stop_at(44);
             }
             let r = self.v_nat_ref(n1, &zero).shift_left(k);
             return self.v_nat_lit(r);

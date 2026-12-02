@@ -66,6 +66,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         self.vs.work_start = self.vs.stats.work();
         self.vs.check_end = self.vs.work_start + V_WORK;
         self.vs.work_end = self.vs.check_end;
+        self.vs.bytes_end = V_CHECK_BYTES;
         self.vs.stk.truncate(0);
         true
     }

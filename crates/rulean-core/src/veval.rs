@@ -203,6 +203,8 @@ pub struct VState {
     pub(crate) work_start: u64,
     pub(crate) check_end: u64,
     pub(crate) work_end: u64,
+    /// The bound of the arena size now. It is `V_CHECK_BYTES`, and it is lower in the retry of `v_eq_core`.
+    pub(crate) bytes_end: usize,
     /// The log2 of the sizes of the eval and infer memos and of the equality cache.
     pub(crate) eval_bits: u32,
     pub(crate) eq_bits: u32,

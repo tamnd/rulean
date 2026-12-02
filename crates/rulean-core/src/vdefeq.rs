@@ -21,6 +21,10 @@ const DELTA_STEPS: u32 = 10_000;
 /// The work count that one compare of the arguments before an unfold can use (`v_try_struct`).
 const TRY_WORK: u64 = 1 << 14;
 
+/// The work count and the arena growth that one compare again after a stopped try can use (`v_retry_struct`).
+const RETRY_WORK: u64 = 1 << 22;
+const RETRY_BYTES: usize = 128 << 20;
+
 /// The largest number of steps that lazy delta unfolds the side of a taken branch (row O8 of spec 05.7.3), as `TAKEN_STEPS` of engine F.
 const TAKEN_STEPS: u32 = 32;
 
@@ -210,7 +214,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             return self.v_eq(x2, y2, d);
         }
         // The last compare of this pair stopped on the bound of `v_try_struct`, and no side unfolds. So the false of that compare is not a result, and the compare runs again with the bound of the check (spec perf/19.31).
-        if x == gx && y == gy && self.v_eq_struct(x, y, d) {
+        if x == gx && y == gy && self.v_retry_struct(x, y, d) {
             return !self.vs.bad;
         }
         if self.vs.bad {
@@ -700,6 +704,24 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             self.vs.stats.try_stops += 1;
             return false;
         }
+        r && !self.vs.bad
+    }
+
+    /// `v_eq_struct` again after a stop of `v_try_struct`, with a work count of at most `RETRY_WORK` and an arena growth of at most `RETRY_BYTES`. A stop on these bounds stops the check, because the false of the compare is not a result. Then engine R checks the declaration, which is faster than engine V on a long closed computation (spec perf/19.31).
+    fn v_retry_struct(&mut self, a: VId, b: VId, d: u32) -> bool {
+        let end = self.vs.work_end;
+        let cap = self.vs.stats.work() + RETRY_WORK;
+        if cap < end {
+            self.vs.work_end = cap;
+        }
+        let bytes = self.vs.bytes_end;
+        let bcap = self.vs.a.live_bytes() + RETRY_BYTES;
+        if bcap < bytes {
+            self.vs.bytes_end = bcap;
+        }
+        let r = self.v_eq_struct(a, b, d);
+        self.vs.work_end = end;
+        self.vs.bytes_end = bytes;
         r && !self.vs.bad
     }
 

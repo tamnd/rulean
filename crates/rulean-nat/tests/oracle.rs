@@ -161,6 +161,61 @@ fn schoolbook_rows_agree_with_num_bigint() {
 }
 
 #[test]
+fn sparse_rows_agree_with_num_bigint() {
+    // A long operand where most limbs are zero, as in the masked rows of a packed matrix. The limbs that are not zero are random or all ones, so the carries can go up past the row.
+    let mut rng = Rng(9);
+    for (na, nb, step) in [
+        (1000, 2, 2),
+        (1000, 13, 13),
+        (999, 13, 12),
+        (1000, 3, 64),
+        (500, 40, 7),
+        (64, 13, 1000),
+    ] {
+        for ones in [false, true] {
+            let mut a = vec![0u64; na];
+            let mut i = rng.next() as usize % step;
+            while i < na {
+                a[i] = if ones { u64::MAX } else { rng.next() };
+                i += step;
+            }
+            a[na - 1] = if ones { u64::MAX } else { rng.next() | 1 };
+            let b: Vec<u64> = (0..nb)
+                .map(|_| if ones { u64::MAX } else { rng.next() })
+                .collect();
+            check(
+                "sparse",
+                Nat::from_limbs(a.clone()).mul(&Nat::from_limbs(b.clone())),
+                big(&a) * big(&b),
+            );
+            check(
+                "sparse swapped",
+                Nat::from_limbs(b.clone()).mul(&Nat::from_limbs(a.clone())),
+                big(&a) * big(&b),
+            );
+        }
+    }
+    // A run of all ones limbs after a sparse part makes a long carry.
+    let mut a = vec![0u64; 300];
+    let mut i = 0;
+    while i < 100 {
+        a[i * 3] = u64::MAX;
+        i += 1;
+    }
+    let mut j = 150;
+    while j < 300 {
+        a[j] = u64::MAX;
+        j += 1;
+    }
+    let b = vec![u64::MAX; 5];
+    check(
+        "sparse carry",
+        Nat::from_limbs(a.clone()).mul(&Nat::from_limbs(b.clone())),
+        big(&a) * big(&b),
+    );
+}
+
+#[test]
 fn large_division_agrees_with_num_bigint() {
     let mut rng = Rng(11);
     for _ in 0..200 {

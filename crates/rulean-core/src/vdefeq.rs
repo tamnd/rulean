@@ -82,8 +82,16 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             return false;
         }
         // Two applications of the same head compare their arguments before lazy delta, as in the official algorithm.
+        let t0 = self.vs.stats.try_stops;
         if x == y || self.v_try_struct(x, y, d) {
             return true;
+        }
+        // The pair whose last compare stopped on the bound of `v_try_struct`.
+        let mut gx = VId::NONE;
+        let mut gy = VId::NONE;
+        if self.vs.stats.try_stops != t0 {
+            gx = x;
+            gy = y;
         }
         // Proof irrelevance, before lazy delta as in engine R, so that two proofs of the same proposition do not unfold. A value that is not a proof by the form of its declared type skips the two type computations.
         let pi = if self.v_not_proof(x) {
@@ -173,9 +181,14 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
                         y = self.v_delta(y, nat);
                     }
                 }
+                let t1 = self.vs.stats.try_stops;
                 if !self.vs.bad && (x == y || self.v_try_struct(x, y, d)) {
                     found = true;
                     done = true;
+                }
+                if self.vs.stats.try_stops != t1 {
+                    gx = x;
+                    gy = y;
                 }
             }
         }
@@ -195,6 +208,13 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         // As in `is_def_eq_whnf` of engine R, a side that changes starts the equality again.
         if x2 != x || y2 != y {
             return self.v_eq(x2, y2, d);
+        }
+        // The compare of this pair stopped on the bound of `v_try_struct`, and no side unfolds, so the false of that compare is not a result. The compare is done again with the bound of the check.
+        if x == gx && y == gy && self.v_eq_struct(x, y, d) {
+            return !self.vs.bad;
+        }
+        if self.vs.bad {
+            return false;
         }
         self.v_eq_eta(x2, y2, d)
             || self.v_eq_eta(y2, x2, d)

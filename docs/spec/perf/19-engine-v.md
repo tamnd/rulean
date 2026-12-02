@@ -759,3 +759,46 @@ Two other counts from the branch `exp/count-try` show where the work of the comp
 2. The structural tries that fail use 0.27 M of 36.20 M work steps on `init` (0.7%) and 1.31 M of 61.67 M on `std` (2.1%). The tries that succeed use 9.70 M and 17.62 M. Thus a better choice of when to try the structural compare cannot give a large gain.
 
 The branch is not merged (M13, #344).
+
+## 19.29 The work of engine V that is not necessary
+
+19.28 shows that the structural tries that succeed use 9.70 M of the 36.20 M work steps on `init`. This section measures if a part of this work, or of all the work, is not necessary. The branch `exp/try-class` adds counters for the measure only, and it is not for merge.
+
+### 19.29.1 The binder compares that the compare with no eval misses
+
+`v_eq_binder` first tries the compare with no eval (`v_same_body`, 19.21). If this compare fails, the two bodies are evaluated under a local and compared. The branch keeps the first pair of nodes that made the compare with no eval fail, and it adds the work of the eval and the compare that follow. Only the outer binder compare counts its work, so no work counts two times.
+
+| Count | `init` | `std` |
+|---|---|---|
+| Binder compares after the domains | 641,098 | 1,332,835 |
+| The compare with no eval gives true | 329,151 | 750,738 |
+| The work after a fail, outer compares only | 2.74 M | 6.24 M |
+| Of this work, the compares that give true | 2.39 M | 5.20 M |
+
+The work of the compares that give true goes into these classes:
+
+| Class | `init` | `std` |
+|---|---|---|
+| One closure is typed and the other is not | 65.0% | 61.4% |
+| The fuel of `SAME_FUEL` is spent | 10.4% | 10.6% |
+| No class (for example two different bound variables) | 8.0% | 8.7% |
+| An application of the term against a neutral value with no arguments | 4.8% | 5.2% |
+| All other classes, each 3.1% or less | 11.8% | 14.1% |
+
+A typed closure gives the type of the body of a lambda (19.6), so its compare infers the body of the lambda. This inference is the check of the lambda, and the check must do it one time. 19.22 removes some of these compares and gives less than 1%. The other classes use about 0.84 M work steps on `init` (2.3%) and about 2.0 M on `std` (3.3%). Thus a better compare with no eval can remove at most about 3% of the work.
+
+### 19.29.2 The work that is done again
+
+The memos of engine V are direct-mapped, so a new entry can remove an old entry. The branch keeps the key of each eval, infer and equality that has a miss in its memo, in a set with no limit. A miss with a key that is already in the set is a repeat. The branch also adds the work of each repeat that is not inside another repeat.
+
+| Count of `init` | Misses | Repeats | Work of the repeats |
+|---|---|---|---|
+| eval | 9,448,325 | 380,324 (4.0%) | 157,098 |
+| infer | 3,550,106 | 120,688 (3.4%) | 309,476 |
+| equality | 1,708,088 | 107,497 (6.3%) | 123,829 |
+
+The repeats use 0.59 M of the 36.20 M work steps (1.6%). A memo with no loss thus removes at most 1.6% of the work.
+
+### 19.29.3 Result
+
+Engine V does each eval, infer and equality of a key almost one time, and the compares that the compare with no eval misses are mostly the check of the bodies of the lambdas. So the count of the work steps of engine V is near the least count for its keys. With 19.20.2, which finds that nano-lean does near the same steps, the gap of the check is the cost of one step, and not the count of the steps. 19.24 and 19.26 show that this cost comes from the reads of the store and of the arena, with the bounds checks and the decode of the verified subset. No change in 19.21 to 19.29 removes more than about 3% of this cost.

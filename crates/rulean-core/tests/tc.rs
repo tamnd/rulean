@@ -264,6 +264,31 @@ fn nat_literal_extension() {
 }
 
 #[test]
+fn nat_argument_with_a_free_variable() {
+    // Engine G can compute an argument of the Nat extension that has a free variable. The computation does not read the free variable, so the result is a literal. If the computation reads the free variable, the term stays stuck.
+    let mut t = T::new();
+    let s1 = t.sort(1);
+    let nat = t.axiom("Nat", s1);
+    let x = t.name("x");
+    let x = t.c.mk_local(x, BinderInfo::Default, nat, None);
+    let body = t.bv(1);
+    let inner = t.lam("b", nat, body);
+    let value = t.lam("a", nat, inner);
+    let ty = t.pi("b", nat, nat);
+    let ty = t.pi("a", nat, ty);
+    let fst = t.def("fst", ty, value, 1);
+    let add = t.k("Nat.add");
+    let (two, three, five) = (t.nat(2), t.nat(3), t.nat(5));
+    let a = t.app(fst, &[two, x]);
+    let e = t.app(add, &[a, three]);
+    assert_eq!(t.whnf(e), five);
+    let a = t.app(fst, &[x, two]);
+    let e = t.app(add, &[a, three]);
+    assert_ne!(t.whnf(e), five);
+    assert!(t.c.fault().is_none());
+}
+
+#[test]
 fn nat_pow_count_bound() {
     let mut t = T::new();
     let pow = t.k("Nat.pow");

@@ -555,6 +555,18 @@ fn check_sequential(
     eprintln!("GWHY {:?}", c.vs.stats.gw);
     eprintln!("GTICK sum {} hist {:?}", c.vs.stats.gts, c.vs.stats.gt);
     {
+        let b = c.vs.stats.bh;
+        let mut out = format!("BIG steps {} len {}", b[0], b[2]);
+        for (i, x) in b.iter().enumerate().skip(1) {
+            if i == 2 {
+                continue;
+            }
+            let t = if *x < u64::from(u32::MAX) && *x > 0 { name_text(c, rulean_store::NameId(*x as u32)) } else { format!("{x}") };
+            out.push_str(&format!(" [{i}] {t}"));
+        }
+        eprintln!("{out}");
+    }
+    {
         let r = c.vs.stats.rw;
         let na = if r[1] < u64::from(u32::MAX) { name_text(c, rulean_store::NameId(r[1] as u32)) } else { format!("{}", r[1]) };
         let nb = if r[2] < u64::from(u32::MAX) { name_text(c, rulean_store::NameId(r[2] as u32)) } else { format!("{}", r[2]) };

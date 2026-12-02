@@ -89,6 +89,8 @@ pub struct VStats {
     /// Measure only: the hook calls of engine G by log2 of the steps, and the sum of the steps.
     pub gt: [u64; 32],
     pub gts: u64,
+    /// Measure only: the heads of the first big hook call: the steps, the head of the value, its spine length, the scalar, and the heads of the args.
+    pub bh: [u64; 12],
 }
 
 impl VStats {

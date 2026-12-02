@@ -87,6 +87,28 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         self.vs.stats.gts += dt;
         let lg = (64 - dt.leading_zeros()) as usize;
         self.vs.stats.gt[if lg > 31 { 31 } else { lg }] += 1;
+        if dt > (1 << 20) && self.vs.stats.bh[0] == 0 {
+            self.vs.stats.bh[0] = dt;
+            let hd = |n: VNode| match n {
+                VNode::Neu(VHead::Const(c, _), _) => u64::from(c.0),
+                VNode::Neu(VHead::Proj(..), _) => u64::MAX - 2,
+                VNode::Lam(..) => u64::MAX - 3,
+                VNode::Susp(..) => u64::MAX - 4,
+                _ => u64::MAX,
+            };
+            self.vs.stats.bh[1] = hd(self.vs.a.node(t));
+            self.vs.stats.bh[3] = hd(self.vs.a.node(s));
+            if let VNode::Neu(_, sp) = self.vs.a.node(t) {
+                let n = self.vs.a.spine_len(sp);
+                self.vs.stats.bh[2] = u64::from(n);
+                let mut i = 0;
+                while i < n && i < 8 {
+                    let a = self.vs.a.spine_arg(sp, i);
+                    self.vs.stats.bh[4 + i as usize] = hd(self.vs.a.node(a));
+                    i += 1;
+                }
+            }
+        }
         let w = match gr {
             Some(w) => w,
             None => {

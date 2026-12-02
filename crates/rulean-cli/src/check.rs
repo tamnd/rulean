@@ -559,6 +559,17 @@ fn check_sequential(
         }
         k += 1;
     }
+    let mut o = 0;
+    while o < 3 {
+        let mut k = 0;
+        while k < 16 {
+            if c.vs.stats.retry[o][k] > 0 {
+                eprintln!("VRETRY {} 4^{} {}", o, k, c.vs.stats.retry[o][k]);
+            }
+            k += 1;
+        }
+        o += 1;
+    }
     rep.steps = c.steps + c.vs.stats.work();
     rep.interns = c.st.interns();
     rep.probes = c.st.probe_stats();

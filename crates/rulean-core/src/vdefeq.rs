@@ -210,8 +210,20 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             return self.v_eq(x2, y2, d);
         }
         // The compare of this pair stopped on the bound of `v_try_struct`, and no side unfolds, so the false of that compare is not a result. The compare is done again with the bound of the check.
-        if x == gx && y == gy && self.v_eq_struct(x, y, d) {
-            return !self.vs.bad;
+        if x == gx && y == gy {
+            let w0 = self.vs.stats.work();
+            let ok = self.v_eq_struct(x, y, d);
+            let mut w = self.vs.stats.work() - w0;
+            let mut k = 0;
+            while w >= 4 && k < 15 {
+                w /= 4;
+                k += 1;
+            }
+            let o = if self.vs.bad { 2 } else if ok { 0 } else { 1 };
+            self.vs.stats.retry[o][k] += 1;
+            if ok {
+                return !self.vs.bad;
+            }
         }
         if self.vs.bad {
             return false;

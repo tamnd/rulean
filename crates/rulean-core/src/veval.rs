@@ -84,6 +84,8 @@ pub struct VStats {
     /// Measure only: the first stop site of each declined check, and the site of the current check.
     pub sites: [[u64; 8]; 8],
     pub site: u32,
+    /// Measure only: the retries after a stopped try, by outcome (ok, false, stop) and by work bucket (each bucket is a factor of 4).
+    pub retry: [[u64; 16]; 3],
 }
 
 impl VStats {

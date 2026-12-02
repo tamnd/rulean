@@ -6,11 +6,11 @@ All changes that a user can see are in this file. The format follows Keep a Chan
 
 ### Changed
 
-- Engine V compares a pair again when its compare stopped on the bound of `v_try_struct` and no side of the pair can unfold. Before this change, engine V gave false for two equal values, as in a `decide` proof, and engine R checked the declaration again. The retry has a bound of its own. On a build without PGO, the sum of the perf tests goes down by 24.3%, and `init` and `std` go up by 1.4% and 0.9% (PRNUM).
+- Engine V compares a pair again when its compare stopped on the bound of `v_try_struct` and no side of the pair can unfold. Before this change, engine V gave false for two equal values, as in a `decide` proof, and engine R checked the declaration again. The retry has a bound of its own. On a build without PGO, the sum of the perf tests goes down by 24.3%, and `init` and `std` go up by 1.4% and 0.9% (#355).
 
 ### Documentation
 
-- Spec perf/19.31 compares engine V with the rivals test by test (PRNUM).
+- Spec perf/19.31 compares engine V with the rivals test by test (#355).
 
 ## [0.11.0] - 2026-12-02
 

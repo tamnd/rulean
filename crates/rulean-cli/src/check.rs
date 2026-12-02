@@ -577,6 +577,12 @@ fn check_sequential(
             if c.vs.stats.retry[o][k] > 0 {
                 eprintln!("VRETRY {} 4^{} {}", o, k, c.vs.stats.retry[o][k]);
             }
+            if c.vs.stats.retry_b[o][k] > 0 {
+                eprintln!("VRETRYB {} 4^{}KiB {}", o, k, c.vs.stats.retry_b[o][k]);
+            }
+            if c.vs.stats.retry_u[o][k] > 0 {
+                eprintln!("VRETRYU {} 4^{} {}", o, k, c.vs.stats.retry_u[o][k]);
+            }
             k += 1;
         }
         o += 1;

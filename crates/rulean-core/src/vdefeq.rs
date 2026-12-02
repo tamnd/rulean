@@ -212,7 +212,21 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         // The compare of this pair stopped on the bound of `v_try_struct`, and no side unfolds, so the false of that compare is not a result. The compare is done again with the bound of the check.
         if x == gx && y == gy && !self.vs.stats.no_retry {
             let w0 = self.vs.stats.work();
+            let b0 = self.vs.a.live_bytes();
+            let u0 = self.vs.stats.unfolds;
             let ok = self.v_eq_struct(x, y, d);
+            let mut b = self.vs.a.live_bytes().saturating_sub(b0) / 1024;
+            let mut u = self.vs.stats.unfolds - u0;
+            let mut kb = 0;
+            while b >= 4 && kb < 15 {
+                b /= 4;
+                kb += 1;
+            }
+            let mut ku = 0;
+            while u >= 4 && ku < 15 {
+                u /= 4;
+                ku += 1;
+            }
             let mut w = self.vs.stats.work() - w0;
             let mut k = 0;
             while w >= 4 && k < 15 {
@@ -221,6 +235,8 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             }
             let o = if self.vs.bad { 2 } else if ok { 0 } else { 1 };
             self.vs.stats.retry[o][k] += 1;
+            self.vs.stats.retry_b[o][kb] += 1;
+            self.vs.stats.retry_u[o][ku] += 1;
             if ok {
                 return !self.vs.bad;
             }

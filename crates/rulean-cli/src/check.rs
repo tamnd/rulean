@@ -553,6 +553,7 @@ fn check_sequential(
     rep.f_stats = c.f_stats;
     rep.v_stats = c.vs.stats;
     eprintln!("GWHY {:?}", c.vs.stats.gw);
+    eprintln!("GTICK sum {} hist {:?} all {}", c.vs.stats.gts, c.vs.stats.gt, c.gm.ticks);
     {
         let r = c.vs.stats.rw;
         let na = if r[1] < u64::from(u32::MAX) { name_text(c, rulean_store::NameId(r[1] as u32)) } else { format!("{}", r[1]) };

@@ -81,7 +81,13 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
                 return None;
             }
         };
-        let w = match self.ground_scalar(e) {
+        let t0 = self.gm.ticks;
+        let gr = self.ground_scalar(e);
+        let dt = self.gm.ticks - t0;
+        self.vs.stats.gts += dt;
+        let lg = (64 - dt.leading_zeros()) as usize;
+        self.vs.stats.gt[if lg > 31 { 31 } else { lg }] += 1;
+        let w = match gr {
             Some(w) => w,
             None => {
                 self.vs.stats.gw[5] += 1;

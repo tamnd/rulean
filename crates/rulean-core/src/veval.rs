@@ -86,6 +86,9 @@ pub struct VStats {
     pub gw: [u64; 10],
     /// Measure only: the retry with the most work: work, head of a, head of b, spine lengths.
     pub rw: [u64; 6],
+    /// Measure only: the hook calls of engine G by log2 of the steps, and the sum of the steps.
+    pub gt: [u64; 32],
+    pub gts: u64,
 }
 
 impl VStats {

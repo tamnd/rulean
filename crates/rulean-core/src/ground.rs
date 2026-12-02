@@ -209,6 +209,8 @@ pub struct Ground {
     /// The runs, and the runs that gave a result.
     pub runs: u64,
     pub hits: u64,
+    /// Measure only: the steps of all runs.
+    pub ticks: u64,
     /// For each slot, a value that `g_inline` does not change. A clear keeps it, because a wrong entry only stops an inline step.
     plain: Vec<ExprId>,
     /// For each slot, a frozen value and its frozen result after the inline pass. A clear keeps it.
@@ -697,7 +699,9 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
     /// The loop of the machine on the term `e`.
     fn ground_run(&mut self, e: ExprId) -> Option<GVal> {
         let mut ticks: u64 = 0;
-        self.ground_loop(Ctl::Eval(e, NIL), &mut ticks)
+        let r = self.ground_loop(Ctl::Eval(e, NIL), &mut ticks);
+        self.gm.ticks += ticks;
+        r
     }
 
     /// The loop of the machine from the control `c0`. `ticks` counts the steps of all the loops of one query, so that the budget and the collector see all of them.

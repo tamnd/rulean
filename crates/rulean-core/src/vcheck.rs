@@ -84,6 +84,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             self.vs.stats.declined += 1;
             let k = self.vs.stats.site as usize;
             self.vs.stats.sites[k / 8][k % 8] += 1;
+            self.vs.stats.last = self.vs.stats.site;
         }
         self.vs.stats.site = 62;
         self.vs.bad = false;

@@ -86,6 +86,9 @@ pub struct VStats {
     pub site: u32,
     /// Measure only: the retries after a stopped try, by outcome (ok, false, stop) and by work bucket (each bucket is a factor of 4).
     pub retry: [[u64; 16]; 3],
+    /// Measure only: the site of the last declined check, and a switch that turns the retry off.
+    pub last: u32,
+    pub no_retry: bool,
 }
 
 impl VStats {

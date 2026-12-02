@@ -495,7 +495,10 @@ fn check_sequential(
     let mut times: Vec<(u64, usize)> = Vec::new();
     rep.memory.frozen_parse = c.st.expr_total();
     let mut growth = [0usize; report::GROWTH_KINDS.len()];
+    c.vs.stats.no_retry = std::env::var("RULEAN_NO_RETRY").is_ok();
+    let vd = std::env::var("RULEAN_VD").is_ok();
     for (i, d) in ds.iter().enumerate() {
+        let dec0 = c.vs.stats.declined;
         // The memory check between declarations. Inside a declaration, the checker makes the same check at intervals.
         if c.over_memory() {
             rep.code = Code::Resource;
@@ -524,6 +527,10 @@ fn check_sequential(
             },
             None => c.add_decl(d),
         };
+        if vd {
+            let dd = c.vs.stats.declined - dec0;
+            eprintln!("VD {} {} {} {} {}", i, micros(t0), dd, if dd > 0 { c.vs.stats.last } else { 0 }, name_text(c, d.name()));
+        }
         keep_slowest(&mut times, (micros(t0), i));
         growth[growth_slot(d)] += c.st.expr_total().saturating_sub(n0);
         if fault.is_none() && c.st.is_full() {

@@ -497,8 +497,12 @@ fn check_sequential(
     let mut growth = [0usize; report::GROWTH_KINDS.len()];
     c.vs.stats.no_retry = std::env::var("RULEAN_NO_RETRY").is_ok();
     let vd = std::env::var("RULEAN_VD").is_ok();
+    let only: Option<Vec<usize>> = std::env::var("RULEAN_RETRY_ONLY").ok().map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect());
     for (i, d) in ds.iter().enumerate() {
         let dec0 = c.vs.stats.declined;
+        if let Some(l) = &only {
+            c.vs.stats.no_retry = !l.contains(&i);
+        }
         // The memory check between declarations. Inside a declaration, the checker makes the same check at intervals.
         if c.over_memory() {
             rep.code = Code::Resource;

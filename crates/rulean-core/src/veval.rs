@@ -18,6 +18,7 @@ use crate::env::ConstKind;
 use crate::level;
 use crate::source::Source;
 use crate::tc::Checker;
+use crate::vcheck::V_CHECK_BYTES;
 use crate::vvalue::{Slot, VArena, VClo, VEnv, VHead, VId, VNode, VSub};
 
 /// The log2 of the number of entries of the eval memo and the infer memo, at the start and at most. The memos start small, so a small export does not pay for large tables, and they grow when they fill (`v_grow`).
@@ -460,9 +461,11 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         VId::NONE
     }
 
-    /// True if the work count is over the bound now (`V_WORK`, or the bound of `v_try_struct`). Engine V then stops.
+    /// True if the work count is over the bound now (`V_WORK`, or the bound of `v_try_struct`), or if the arena is over the lower bound of the retry of `v_eq_core`. Engine V then stops. The arena size is not checked here outside the retry, because `v_unfold` checks it.
     pub(crate) fn v_spent(&mut self) -> bool {
-        if self.vs.stats.work() <= self.vs.work_end {
+        if self.vs.stats.work() <= self.vs.work_end
+            && (self.vs.bytes_end == V_CHECK_BYTES || self.vs.a.live_bytes() <= self.vs.bytes_end)
+        {
             return false;
         }
         if self.vs.work_end == self.vs.check_end {

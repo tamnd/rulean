@@ -22,8 +22,8 @@ const DELTA_STEPS: u32 = 10_000;
 const TRY_WORK: u64 = 1 << 14;
 
 /// The work count and the arena growth that one compare again after a stopped try can use (`v_retry_struct`).
-const RETRY_WORK: u64 = 1 << 22;
-const RETRY_BYTES: usize = 128 << 20;
+const RETRY_WORK: u64 = 1 << 23;
+const RETRY_BYTES: usize = 256 << 20;
 
 /// The largest number of steps that lazy delta unfolds the side of a taken branch (row O8 of spec 05.7.3), as `TAKEN_STEPS` of engine F.
 const TAKEN_STEPS: u32 = 32;

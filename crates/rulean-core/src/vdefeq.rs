@@ -82,8 +82,16 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             return false;
         }
         // Two applications of the same head compare their arguments before lazy delta, as in the official algorithm.
+        let t0 = self.vs.stats.try_stops;
         if x == y || self.v_try_struct(x, y, d) {
             return true;
+        }
+        // The pair whose last compare stopped on the bound of `v_try_struct`, if any.
+        let mut gx = VId::NONE;
+        let mut gy = VId::NONE;
+        if self.vs.stats.try_stops != t0 {
+            gx = x;
+            gy = y;
         }
         // Proof irrelevance, before lazy delta as in engine R, so that two proofs of the same proposition do not unfold. A value that is not a proof by the form of its declared type skips the two type computations.
         let pi = if self.v_not_proof(x) {
@@ -173,9 +181,14 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
                         y = self.v_delta(y, nat);
                     }
                 }
+                let t1 = self.vs.stats.try_stops;
                 if !self.vs.bad && (x == y || self.v_try_struct(x, y, d)) {
                     found = true;
                     done = true;
+                }
+                if self.vs.stats.try_stops != t1 {
+                    gx = x;
+                    gy = y;
                 }
             }
         }
@@ -195,6 +208,13 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         // As in `is_def_eq_whnf` of engine R, a side that changes starts the equality again.
         if x2 != x || y2 != y {
             return self.v_eq(x2, y2, d);
+        }
+        // The last compare of this pair stopped on the bound of `v_try_struct`, and no side unfolds. So the false of that compare is not a result, and the compare runs again with the bound of the check (spec perf/19.31).
+        if x == gx && y == gy && self.v_eq_struct(x, y, d) {
+            return !self.vs.bad;
+        }
+        if self.vs.bad {
+            return false;
         }
         self.v_eq_eta(x2, y2, d)
             || self.v_eq_eta(y2, x2, d)
@@ -658,7 +678,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         !self.vs.bad && self.v_eq(w, tb, d)
     }
 
-    /// `v_eq_struct` before an unfold, with a work count of at most `TRY_WORK`. If a side can unfold, this compare is a guess: if it fails, the unfold finds the equality. So a stop of engine V on this bound gives false, and the check goes on. The work of the compare counts in the work of the check, so each check still ends. Without this bound, the compare of `eqA 600 x y` and `Nat.beq x y` in `false && _` on the Arena test `perf/short-circuit-and` uses the full budget, and engine V declines.
+    /// `v_eq_struct` before an unfold, with a work count of at most `TRY_WORK`. If a side can unfold, this compare is a guess: if it fails, the unfold finds the equality. So a stop of engine V on this bound gives false, and the check goes on. If no side unfolds after the stop, `v_eq_core` compares the pair again with the bound of the check. The work of the compare counts in the work of the check, so each check still ends. Without this bound, the compare of `eqA 600 x y` and `Nat.beq x y` in `false && _` on the Arena test `perf/short-circuit-and` uses the full budget, and engine V declines.
     fn v_try_struct(&mut self, a: VId, b: VId, d: u32) -> bool {
         let end = self.vs.work_end;
         let cap = self.vs.stats.work() + TRY_WORK;

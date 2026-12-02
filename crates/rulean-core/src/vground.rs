@@ -77,8 +77,9 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             // Measure only: the work of engine V on the same value, with a cap.
             let end = self.vs.work_end;
             let cap = self.vs.stats.work() + (1 << 23);
-            if cap < end {
-                self.vs.work_end = cap;
+            self.vs.work_end = if cap < self.vs.check_end { cap } else { self.vs.check_end };
+            if end < self.vs.work_end {
+                self.vs.stats.gw[9] += 1;
             }
             let bytes = self.vs.bytes_end;
             let bcap = self.vs.a.live_bytes() + (256 << 20);
@@ -91,7 +92,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             let w0 = self.vs.stats.work();
             let _ = self.v_whnf(t);
             let dv = self.vs.stats.work() - w0;
-            let capped = self.vs.work_end != end || self.vs.bytes_end != bytes;
+            let capped = true;
             self.vs.work_end = end;
             self.vs.bytes_end = bytes;
             let lg = (64 - dv.leading_zeros()) as usize;

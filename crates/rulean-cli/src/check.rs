@@ -554,6 +554,7 @@ fn check_sequential(
     rep.v_stats = c.vs.stats;
     eprintln!("GWHY {:?}", c.vs.stats.gw);
     eprintln!("GTICK sum {} hist {:?}", c.vs.stats.gts, c.vs.stats.gt);
+    eprintln!("VWORK sum {} stops {} hist {:?}", c.vs.stats.vts, c.vs.stats.vstop, c.vs.stats.vt);
     {
         let b = c.vs.stats.bh;
         let mut out = format!("BIG steps {} len {}", b[0], b[2]);

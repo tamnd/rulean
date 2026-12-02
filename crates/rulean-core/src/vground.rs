@@ -73,6 +73,41 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             return None;
         }
         self.vs.origin.put(key, TAG_TRIED, 1);
+        {
+            // Measure only: the work of engine V on the same value, with a cap.
+            let end = self.vs.work_end;
+            let cap = self.vs.stats.work() + (1 << 23);
+            if cap < end {
+                self.vs.work_end = cap;
+            }
+            let bytes = self.vs.bytes_end;
+            let bcap = self.vs.a.live_bytes() + (256 << 20);
+            if bcap < bytes {
+                self.vs.bytes_end = bcap;
+            }
+            let depth = self.vs.depth;
+            let rdepth = self.vs.rdepth;
+            let n = self.vs.stk.len();
+            let w0 = self.vs.stats.work();
+            let _ = self.v_whnf(t);
+            let dv = self.vs.stats.work() - w0;
+            let capped = self.vs.work_end != end || self.vs.bytes_end != bytes;
+            self.vs.work_end = end;
+            self.vs.bytes_end = bytes;
+            let lg = (64 - dv.leading_zeros()) as usize;
+            self.vs.stats.vt[if lg > 31 { 31 } else { lg }] += 1;
+            self.vs.stats.vts += dv;
+            if self.vs.bad {
+                if !capped {
+                    return None;
+                }
+                self.vs.bad = false;
+                self.vs.depth = depth;
+                self.vs.rdepth = rdepth;
+                self.vs.stk.truncate(n);
+                self.vs.stats.vstop += 1;
+            }
+        }
         let mut fuel = READ_NODES;
         let e = match self.v_read(t, &mut fuel) {
             Some(e) => e,

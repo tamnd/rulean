@@ -62,6 +62,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         self.vs.bad = false;
         self.vs.depth = 0;
         self.vs.rdepth = 0;
+        self.vs.tries = 0;
         self.vs.fuel = V_FUEL;
         self.vs.work_start = self.vs.stats.work();
         self.vs.check_end = self.vs.work_start + V_WORK;
@@ -86,6 +87,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         self.vs.bad = false;
         self.vs.depth = 0;
         self.vs.rdepth = 0;
+        self.vs.tries = 0;
         self.vs.stk.truncate(0);
         if self.v_over(0) {
             self.v_release();

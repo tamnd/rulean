@@ -55,8 +55,11 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         }
     }
 
-    /// `x =?= y` with engine G, when one side is a `Bool` or `Nat` value and the other side is a closed application of a constant. `None` if the pair has another form, if engine V computes the value in the bounds of `v_probe`, if the value has no term (`v_read`), or if engine G bails. A bail is kept in the origin memo, so engine V tries each value at most one time between two resets.
+    /// `x =?= y` with engine G, when one side is a `Bool` or `Nat` value and the other side is a closed application of a constant. `None` in `v_try_struct`, where the compare is a guess and a stop on its bound is not a result, if the pair has another form, if engine V computes the value in the bounds of `v_probe`, if the value has no term (`v_read`), or if engine G bails. A bail is kept in the origin memo, so engine V tries each value at most one time between two resets.
     pub(crate) fn v_eq_ground(&mut self, x: VId, y: VId) -> Option<bool> {
+        if self.vs.tries > 0 {
+            return None;
+        }
         let (s, t) = if self.v_is_scalar(x) {
             (x, y)
         } else if self.v_is_scalar(y) {
@@ -92,7 +95,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         Some(self.v_scalar_same(v, s))
     }
 
-    /// Engine V computes `v` with at most `PROBE_WORK` work and `PROBE_BYTES` of arena growth, and the result is true if engine V did not stop on these bounds. A stop on these bounds is not a stop of the check: the state of engine V goes back to the state before the probe, as after a stop of `v_try_struct`. The bounds of the probe replace the bound of an enclosing `v_try_struct`, and the work of the probe counts in the work of the check.
+    /// Engine V computes `v` with at most `PROBE_WORK` work and `PROBE_BYTES` of arena growth, and the result is true if engine V did not stop on these bounds. A stop on these bounds is not a stop of the check: the state of engine V goes back to the state before the probe, as after a stop of `v_try_struct`. The bounds of the probe replace the bound of an enclosing retry, and the work of the probe counts in the work of the check.
     fn v_probe(&mut self, v: VId) -> bool {
         let end = self.vs.work_end;
         let bytes = self.vs.bytes_end;

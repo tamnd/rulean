@@ -698,7 +698,10 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         let depth = self.vs.depth;
         let rdepth = self.vs.rdepth;
         let n = self.vs.stk.len();
+        let tries = self.vs.tries;
+        self.vs.tries = tries + 1;
         let r = self.v_eq_struct(a, b, d);
+        self.vs.tries = tries;
         let hit = self.vs.work_end != end && self.vs.stats.work() > self.vs.work_end;
         self.vs.work_end = end;
         if self.vs.bad && hit {

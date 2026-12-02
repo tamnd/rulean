@@ -196,6 +196,8 @@ pub struct VState {
     pub(crate) depth: u32,
     /// The nesting of `v_whnf`, `v_whnf_core` and `v_eq`.
     pub(crate) rdepth: u32,
+    /// The nesting of `v_try_struct`. A compare in `v_try_struct` is a guess, so `v_eq_ground` does not run there (spec perf/19.33).
+    pub(crate) tries: u32,
     /// The unfolds that the check can still do (`V_FUEL`).
     pub(crate) fuel: u32,
     /// The steps that the running `v_same` call can still do (spec perf/19.21).
@@ -396,6 +398,7 @@ impl VState {
         self.bad = false;
         self.depth = 0;
         self.rdepth = 0;
+        self.tries = 0;
         self.cut_hi = 0;
         self.env_len = 0;
         self.origin.clear();

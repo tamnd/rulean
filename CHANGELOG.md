@@ -4,6 +4,10 @@ All changes that a user can see are in this file. The format follows Keep a Chan
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-02
+
+This release is a step of the milestone M14 (#354). Engine V now compares again a pair that it could not compare in the bound of `v_try_struct`, so engine R does not check these declarations again. On a build without PGO, the sum of the perf tests goes from 127.72 G to 96.63 G instructions. `--confirm all` gives 0 disagreements on `init`, `std` and the Arena tests.
+
 ### Changed
 
 - Engine V compares a pair again when its compare stopped on the bound of `v_try_struct` and no side of the pair can unfold. Before this change, engine V gave false for two equal values, as in a `decide` proof, and engine R checked the declaration again. The retry has a bound of its own. On a build without PGO, the sum of the perf tests goes down by 24.3%, and `init` and `std` go up by 1.4% and 0.9% (#355).
@@ -687,7 +691,8 @@ This release closes the milestone M12 (#325). On the PGO build of the Arena entr
 - `cargo xtask subset` checks that the core crates stay in the Aeneas subset of spec 10.6. `cargo xtask all` runs it.
 - The core crates declare `#![forbid(unsafe_code)]`.
 
-[Unreleased]: https://github.com/tamnd/rulean/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/tamnd/rulean/compare/v0.11.1...HEAD
+[0.11.1]: https://github.com/tamnd/rulean/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/tamnd/rulean/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/tamnd/rulean/compare/v0.9.1...v0.10.0
 [0.9.1]: https://github.com/tamnd/rulean/compare/v0.9.0...v0.9.1

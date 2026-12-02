@@ -4,6 +4,14 @@ All changes that a user can see are in this file. The format follows Keep a Chan
 
 ## [Unreleased]
 
+### Changed
+
+- Engine G now runs on terms with free variables. The machine is lazy, so a free variable that the computation does not read stays in its thunk, and a step that reads a free variable stops engine G. On a build without PGO, `short-circuit-and-bad` goes from 23.94 G to 4.28 G instructions, and the sum of the perf tests goes from 96.63 G to 76.96 G (-20.4%). `init` and `std` do not change.
+
+### Documentation
+
+- The spec section perf/19.32 gives the root cause of the cost of `short-circuit-and-bad`, the change to engine G and the measures.
+
 ## [0.11.1] - 2026-12-02
 
 This release is a step of the milestone M14 (#354). Engine V now compares again a pair that it could not compare in the bound of `v_try_struct`, so engine R does not check these declarations again. On a build without PGO, the sum of the perf tests goes from 127.72 G to 96.63 G instructions. `--confirm all` gives 0 disagreements on `init`, `std` and the Arena tests.

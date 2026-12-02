@@ -1,6 +1,6 @@
-//! Engine G: a call-by-need machine for closed terms (spec perf/10).
+//! Engine G: a call-by-need machine for terms with no loose bound variable (spec perf/10).
 //!
-//! Engine G evaluates a closed term to a `Bool` or a `Nat` value. It is a Krivine machine with update frames: an argument is a thunk, the first read of a thunk evaluates it, and the value replaces the thunk. The machine has an explicit stack of arguments and an explicit stack of frames, so it does not recurse.
+//! Engine G evaluates a term with no loose bound variable to a `Bool` or a `Nat` value. The term can have free variables, but a step that reads a free variable stops the machine (spec perf/19.32). It is a Krivine machine with update frames: an argument is a thunk, the first read of a thunk evaluates it, and the value replaces the thunk. The machine has an explicit stack of arguments and an explicit stack of frames, so it does not recurse.
 //!
 //! The machine reads the terms of the store directly. It does not substitute, so it makes no new terms. A definition unfolds to its value without the substitution of its level parameters, because a closed computation that gives a `Bool` or a `Nat` value does not depend on the levels: no rule of reduction reads a level.
 //!
@@ -483,7 +483,9 @@ impl Ground {
 }
 
 impl<S: Source<B>, B: Base> Checker<S, B> {
-    /// True if engine G may run on `e`: the term is closed and compound, and no mode needs the steps of engine R (the rule trace, the kernel diagnostics, the heartbeat and depth limits, the budget of an engine R query before engine F, and pinning).
+    /// True if engine G may run on `e`: the term has no loose bound variable and is compound, and no mode needs the steps of engine R (the rule trace, the kernel diagnostics, the heartbeat and depth limits, the budget of an engine R query before engine F, and pinning).
+    ///
+    /// The term can have free variables. The machine is lazy, so a free variable in an argument that the computation does not read stays in its thunk. A step that reads a free variable bails. So a result does not depend on a free variable, its type or its value, and it is the result of the same steps of engine R (spec perf/19.32).
     fn ground_ok(&self, e: ExprId) -> bool {
         let compound = matches!(
             self.st.node(e),
@@ -496,7 +498,6 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             && self.r_lim == 0
             && self.max_rec_depth == 0
             && self.pin_off == 0
-            && !expr::has_fvar(&self.st, e)
             && !expr::has_loose_bvars(&self.st, e)
     }
 

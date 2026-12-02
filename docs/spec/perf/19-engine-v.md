@@ -945,3 +945,82 @@ The table gives the sums of the 44 perf tests of the fast rivals in the Arena re
 
 The goal of 10 times the fastest rival is not met on the perf tests. The tests where rulean is behind each rival are `short-circuit-and-bad` (23.94 G against 2.73 G for kefir), `gf3-matrix-product` (20.05 G against 4.62 G), `magma-list-pair-n21` (15.47 G against 13.38 G for nano-lean) and `magma-list-deep-n36` (7.93 G against 2.43 G). In the first three, engine V declines and engine R does a long closed computation. So the next step is engine G, and not engine V: a memo of the iota steps on closed major premises (design 2 of 19.16.5), and a cost of a `Nat` product that is near the cost of the rivals.
 
+
+## 19.32 Engine G on terms with free variables
+
+### 19.32.1 A correction to 19.31.7
+
+19.31.7 says that engine R does a long closed computation in `short-circuit-and-bad`. This is not correct. The declaration states `(true && eqA 600 (unpack 600 11 p) (unpack 600 11 q)) = (true && Nat.beq p q)`, where `p` and `q` are free variables, and the proof is `Eq.refl`. So the computation is open. The test is a reject, and rule 2 of 05.1 makes engine R check the declaration that fails. So engine R does the full work on this test in each design of engine V.
+
+### 19.32.2 The root cause
+
+The source of the test is:
+
+```lean
+def pg (w m p i : Nat) : Nat := Nat.land (Nat.shiftRight p (w*i)) m
+def unpack (n w p : Nat) : Array Nat := Array.ofFn (n := n) fun i => pg w (Nat.shiftLeft 1 w - 1) p i
+def eqA (n : Nat) (t u : Array Nat) : Bool := Nat.all n fun i _ => t[i]! == u[i]!
+```
+
+`t[i]!` unfolds to `Array.getD`, then to a `dite` on `Nat.decLt i t.size`. `Array.ofFn` builds the array with 600 calls of `Array.push`, and `Array.push` is `List.concat` on the list of the array. So `t.size` is the length of a list that 600 `List.concat` steps build. The `Nat` extension gives the arguments of `Nat.decLt` to `nat_arg_whnf`, and engine R then forces the full spine of the list. Each `List.concat` step goes through `List.concat._f`, `List.concat.match_1`, `List.casesOn` and two `List.rec` steps.
+
+The rule trace of engine R on the test has 937734 events: 566570 delta steps, 368758 iota steps and 2405 `Nat` steps. The elements of the list read `p` and `q`, but the length does not read them.
+
+The callgrind profile of the test (24.47 G) gives this split:
+
+| Function | Inclusive | Calls |
+|---|---|---|
+| `inst_rec` (the outer calls) | 11.31 G | 1.66M |
+| `Store::mk_app` | 7.65 G | |
+| `Store::intern_expr` | 6.26 G | 15.16M (11.07M from `mk_app`) |
+| `Checker::canon` | 1.97 G | 4.23M |
+| `Memo::insert_at` | 1.56 G | 9.58M |
+| `Memo::rebuild` | 1.22 G | 378 |
+
+So each step of engine R makes new terms by substitution, and each new term goes through the hash-consed store. This is the cost of 19.16.3 again: engine R has no sharing across the steps, and each step makes and interns its result.
+
+### 19.32.3 Why engine G did not run
+
+Engine G (`ground.rs`) computes a scalar with a call-by-need Krivine machine, and it makes no new terms. `nat_arg_whnf` tries `ground_scalar` before `whnf`. But `ground_ok` rejected each term with a free variable, so engine G did not run on `t.size`.
+
+The machine is lazy. An argument goes into a thunk, and the machine evaluates a thunk only when a step reads it. A step that reads a free variable bails (`Expr::FVar(..) => Ctl::Bail`). So when engine G gives a result, the steps did not read a free variable, and the result does not depend on a free variable, its type or its value. The result is the result of the same steps of engine R. The memo of failures `c_ground_fail` is cleared at each declaration (`tc.rs`), so a failure on a free variable of one declaration does not go to the next.
+
+### 19.32.4 The change
+
+`ground_ok` no longer has the condition `!has_fvar`. The term must still have no loose bound variable, it must be compound, and no mode may need the steps of engine R (the rule trace, the kernel diagnostics, the heartbeat and depth limits, the budget of an engine R query before engine F, and pinning). The same gate applies to `ground_scalar` and to `ground_cmp`.
+
+A unit test (`nat_argument_with_a_free_variable` in `tests/tc.rs`) gives the `Nat` extension an argument with a free variable that the computation does not read, and an argument where the computation reads the free variable.
+
+### 19.32.5 The measures
+
+The instruction counts are of a build without PGO.
+
+| Test | Before | After |
+|---|---|---|
+| `short-circuit-and-bad` | 23.94 G | 4.28 G |
+| `init` | 46.11 G | 46.10 G |
+| `std` | 83.37 G | 83.37 G |
+| Sum of the 44 perf tests | 96.63 G | 76.96 G |
+
+No other perf test changes by more than 0.05 G, and no exit code changes. The 238 verdicts of the Arena tests are correct, and `--confirm all` gives 0 disagreements on `init`, `std` and the Arena tests.
+
+| Kernel | Sum | Ratio |
+|---|---|---|
+| kefir | 85.59 G | 1.11 |
+| gruszka | 97.69 G | 1.27 |
+| nano-lean | 100.78 G | 1.31 |
+| nanoda | 1108.04 G | 14.40 |
+| official | 1327.72 G | 17.25 |
+
+rulean now uses less than each rival on the sum of the perf tests. The goal of 10 times the fastest rival is not met.
+
+### 19.32.6 The tests where rulean is behind
+
+| Test | rulean | Fastest rival |
+|---|---|---|
+| `gf3-matrix-product` | 20.05 G | 4.62 G |
+| `magma-list-pair-n21` | 15.47 G | 13.38 G (nano-lean) |
+| `magma-list-deep-n36` | 7.93 G | 2.43 G |
+| `short-circuit-and-bad` | 4.28 G | 2.73 G (kefir) |
+
+The next steps are the cost of a `Nat` product in `gf3-matrix-product`, the memo of iota steps of engine G (design 2 of 19.16.5), and the cost of a step of engine R. 19.32.2 shows that a step of engine R makes and interns each new term. A design where engine R makes fewer terms is a change of architecture, and it needs its own section.

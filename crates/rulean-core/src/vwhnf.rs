@@ -8,7 +8,6 @@ use rulean_store::Base;
 
 use crate::source::Source;
 use crate::tc::Checker;
-use crate::vcheck::V_CHECK_BYTES;
 use crate::veval::{V_MAX_DEPTH, V_RED_DEPTH};
 use crate::vvalue::{Slot, VEnv, VHead, VId, VNode, VSpine, VSub};
 
@@ -119,7 +118,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         if self.v_spent() {
             return VId::NONE;
         }
-        if self.vs.fuel == 0 || self.vs.a.live_bytes() > V_CHECK_BYTES {
+        if self.vs.fuel == 0 || self.vs.a.live_bytes() > self.vs.bytes_end {
             self.vs.stats.fuel_stops += 1;
             return self.v_stop();
         }

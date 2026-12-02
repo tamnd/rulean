@@ -4,6 +4,14 @@ All changes that a user can see are in this file. The format follows Keep a Chan
 
 ## [Unreleased]
 
+### Changed
+
+- Engine V compares a pair again when its compare stopped on the bound of `v_try_struct` and no side of the pair can unfold. Before this change, engine V gave false for two equal values, as in a `decide` proof, and engine R checked the declaration again. The retry has a bound of its own. On a build without PGO, the sum of the perf tests goes down by 24.3%, and `init` and `std` go up by 1.4% and 0.9% (#355).
+
+### Documentation
+
+- Spec perf/19.31 compares engine V with the rivals test by test (#355).
+
 ## [0.11.0] - 2026-12-02
 
 This release closes the milestone M13 (#344). M13 measured the cost of each step of engine V and tried to make this cost smaller. The step count of engine V is near the least count for its keys, so the gap to the goal of 01 is the cost of one step in the verified subset. On the Arena run, `init` is about 41.3 G instructions against the goal of 22.4 G. No step of M13 gave 1% or more with a correct verdict, so this release has no change to the code.

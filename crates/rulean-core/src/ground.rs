@@ -1,6 +1,6 @@
-//! Engine G: a call-by-need machine for closed terms (spec perf/10).
+//! Engine G: a call-by-need machine for terms with no loose bound variable (spec perf/10).
 //!
-//! Engine G evaluates a closed term to a `Bool` or a `Nat` value. It is a Krivine machine with update frames: an argument is a thunk, the first read of a thunk evaluates it, and the value replaces the thunk. The machine has an explicit stack of arguments and an explicit stack of frames, so it does not recurse.
+//! Engine G evaluates a term with no loose bound variable to a `Bool` or a `Nat` value. The term can have free variables, but a step that reads a free variable stops the machine (spec perf/19.32). It is a Krivine machine with update frames: an argument is a thunk, the first read of a thunk evaluates it, and the value replaces the thunk. The machine has an explicit stack of arguments and an explicit stack of frames, so it does not recurse.
 //!
 //! The machine reads the terms of the store directly. It does not substitute, so it makes no new terms. A definition unfolds to its value without the substitution of its level parameters, because a closed computation that gives a `Bool` or a `Nat` value does not depend on the levels: no rule of reduction reads a level.
 //!

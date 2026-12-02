@@ -2,7 +2,7 @@
 //!
 //! Engine V makes a value for each step of a computation, and the values stay in the arena until its reset. A long computation on closed data then stops engine V on the bound of the arena or of the work, and engine R does the computation again with engine G. Engine G makes no value and no term, so it is the better engine for a closed computation. This module gives engine G the closed computations that engine V meets, before engine V starts them.
 //!
-//! There are two sites. `v_ground_origin` is a step of `v_nat_step`: a binary `Nat` operation whose source term is closed goes to engine G before engine V computes its arguments. `v_eq_ground` is a step of `v_eq_core`: a compare of a closed value with a `Bool` or `Nat` value goes to engine G, as `ground_defeq` of engine R. The value becomes a term with `v_read`, which reads back only the closed parts that need no substitution.
+//! There are two sites. `v_ground_origin` is a step of `v_nat_step`: a binary `Nat` operation whose source term is closed goes to engine G before engine V computes its arguments. `v_eq_ground` is a step of `v_eq_core`: a compare of a closed value with a `Bool` or `Nat` value goes to engine G, as `ground_defeq` of engine R, if engine V does not compute the value in a small bound (`v_probe`). The value becomes a term with `v_read`, which reads back only the closed parts that need no substitution.
 //!
 //! A result of engine G is a constructor or a literal, so the result of each site is exact. A site gives no result if engine G bails, and then engine V goes on as before.
 
@@ -15,6 +15,10 @@ use crate::vvalue::{VEnv, VHead, VId, VNode, VSpine, VSub};
 
 /// The largest count of value nodes that `v_read` visits for one value.
 const READ_NODES: u32 = 4096;
+
+/// The bounds of the computation of engine V before a compare goes to engine G (`v_probe`). Engine G is not faster than engine V on each closed computation: on `grind-field-kernel-cancel`, engine V computes each certificate with less than 2^19 work, and engine G uses more instructions on it than engine V.
+const PROBE_WORK: u64 = 1 << 20;
+const PROBE_BYTES: usize = 64 << 20;
 
 /// The tags of the keys of the origin memo of engine V.
 const TAG_ORIGIN: Raw = 0;
@@ -51,7 +55,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         }
     }
 
-    /// `x =?= y` with engine G, when one side is a `Bool` or `Nat` value and the other side is a closed application of a constant. `None` if the pair has another form, if the value has no term (`v_read`), or if engine G bails. A bail is kept in the origin memo, so engine V tries each value at most one time between two resets.
+    /// `x =?= y` with engine G, when one side is a `Bool` or `Nat` value and the other side is a closed application of a constant. `None` if the pair has another form, if engine V computes the value in the bounds of `v_probe`, if the value has no term (`v_read`), or if engine G bails. A bail is kept in the origin memo, so engine V tries each value at most one time between two resets.
     pub(crate) fn v_eq_ground(&mut self, x: VId, y: VId) -> Option<bool> {
         let (s, t) = if self.v_is_scalar(x) {
             (x, y)
@@ -69,6 +73,9 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             return None;
         }
         self.vs.origin.put(key, TAG_TRIED, 1);
+        if self.v_probe(t) {
+            return None;
+        }
         let mut fuel = READ_NODES;
         let e = match self.v_read(t, &mut fuel) {
             Some(e) => e,
@@ -83,6 +90,34 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             None => return None,
         };
         Some(self.v_scalar_same(v, s))
+    }
+
+    /// Engine V computes `v` with at most `PROBE_WORK` work and `PROBE_BYTES` of arena growth, and the result is true if engine V did not stop on these bounds. A stop on these bounds is not a stop of the check: the state of engine V goes back to the state before the probe, as after a stop of `v_try_struct`. The bounds of the probe replace the bound of an enclosing `v_try_struct`, and the work of the probe counts in the work of the check.
+    fn v_probe(&mut self, v: VId) -> bool {
+        let end = self.vs.work_end;
+        let bytes = self.vs.bytes_end;
+        let cap = self.vs.stats.work() + PROBE_WORK;
+        self.vs.work_end = if cap < self.vs.check_end { cap } else { self.vs.check_end };
+        let bcap = self.vs.a.live_bytes() + PROBE_BYTES;
+        if bcap < bytes {
+            self.vs.bytes_end = bcap;
+        }
+        let depth = self.vs.depth;
+        let rdepth = self.vs.rdepth;
+        let n = self.vs.stk.len();
+        let _ = self.v_whnf(v);
+        let hit = self.vs.stats.work() > self.vs.work_end || self.vs.a.live_bytes() > self.vs.bytes_end;
+        self.vs.work_end = end;
+        self.vs.bytes_end = bytes;
+        if self.vs.bad && hit {
+            // A memo entry is written only when no stop happened before it, so the memos stay valid.
+            self.vs.bad = false;
+            self.vs.depth = depth;
+            self.vs.rdepth = rdepth;
+            self.vs.stk.truncate(n);
+            return false;
+        }
+        true
     }
 
     /// True if `v` is `Bool.true`, `Bool.false` or a `Nat` literal.

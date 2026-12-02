@@ -80,8 +80,17 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
     }
 
     fn v_eq_core(&mut self, a: VId, b: VId, d: u32) -> bool {
+        let cand = self.v_is_scalar(a) || self.v_is_scalar(b);
+        let w0 = self.vs.stats.work();
         let mut x = self.v_whnf_core(a);
         let mut y = self.v_whnf_core(b);
+        if cand {
+            self.vs.stats.gw[7] += 1;
+            self.vs.stats.gw[8] += self.vs.stats.work() - w0;
+            if x != a || y != b {
+                self.vs.stats.gw[9] += 1;
+            }
+        }
         if self.vs.bad {
             return false;
         }

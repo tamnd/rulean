@@ -53,31 +53,42 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
 
     /// `x =?= y` with engine G, when one side is a `Bool` or `Nat` value and the other side is a closed application of a constant. `None` if the pair has another form, if the value has no term (`v_read`), or if engine G bails. A bail is kept in the origin memo, so engine V tries each value at most one time between two resets.
     pub(crate) fn v_eq_ground(&mut self, x: VId, y: VId) -> Option<bool> {
+        self.vs.stats.gw[0] += 1;
         let (s, t) = if self.v_is_scalar(x) {
             (x, y)
         } else if self.v_is_scalar(y) {
             (y, x)
         } else {
+            self.vs.stats.gw[1] += 1;
             return None;
         };
         let app = matches!(self.vs.a.node(t), VNode::Neu(VHead::Const(..), sp) if sp != VSpine::NIL);
         if !app || self.vs.a.is_open(t) {
+            self.vs.stats.gw[2] += 1;
             return None;
         }
         let key = Raw::from(t.0);
         if self.vs.origin.get(key, TAG_TRIED).is_some() {
+            self.vs.stats.gw[3] += 1;
             return None;
         }
         self.vs.origin.put(key, TAG_TRIED, 1);
         let mut fuel = READ_NODES;
         let e = match self.v_read(t, &mut fuel) {
             Some(e) => e,
-            None => return None,
+            None => {
+                self.vs.stats.gw[4] += 1;
+                return None;
+            }
         };
         let w = match self.ground_scalar(e) {
             Some(w) => w,
-            None => return None,
+            None => {
+                self.vs.stats.gw[5] += 1;
+                return None;
+            }
         };
+        self.vs.stats.gw[6] += 1;
         let v = match self.v_of_scalar(w) {
             Some(v) => v,
             None => return None,
@@ -86,7 +97,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
     }
 
     /// True if `v` is `Bool.true`, `Bool.false` or a `Nat` literal.
-    fn v_is_scalar(&mut self, v: VId) -> bool {
+    pub(crate) fn v_is_scalar(&mut self, v: VId) -> bool {
         match self.vs.a.node(v) {
             VNode::Neu(VHead::Const(c, _), sp) if sp == VSpine::NIL => {
                 c == self.b.bool_true || c == self.b.bool_false || c == self.b.nat_zero

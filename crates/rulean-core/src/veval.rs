@@ -82,6 +82,8 @@ pub struct VStats {
     pub fires: u64,
     /// The largest work count of one check that engine V accepted.
     pub work_hi: u64,
+    /// Measure only: the exits of `v_eq_ground`.
+    pub gw: [u64; 10],
 }
 
 impl VStats {

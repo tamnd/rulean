@@ -552,6 +552,7 @@ fn check_sequential(
     }
     rep.f_stats = c.f_stats;
     rep.v_stats = c.vs.stats;
+    eprintln!("GWHY {:?}", c.vs.stats.gw);
     rep.steps = c.steps + c.vs.stats.work();
     rep.interns = c.st.interns();
     rep.probes = c.st.probe_stats();

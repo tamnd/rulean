@@ -668,6 +668,9 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         self.lctx_let = false;
         self.scope.truncate(0);
         self.clear_caches();
+        if !self.sess.on {
+            self.vs.env_len = usize::MAX;
+        }
         self.va.reset();
         self.k_nodes.clear();
         self.fi.reset();

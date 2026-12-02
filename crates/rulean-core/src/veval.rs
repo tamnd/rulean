@@ -81,6 +81,7 @@ pub struct VStats {
     pub fires: u64,
     /// The largest work count of one check that engine V accepted.
     pub work_hi: u64,
+    pub scan: u64,
 }
 
 impl VStats {
@@ -349,6 +350,13 @@ impl VState {
 
     /// Removes all values and the memo entries that refer to values. The masks do not refer to values, so they stay. The key of a level entry has a substitution of the arena, and a reset gives the same handle to a different substitution, so the level entries go too.
     pub fn reset(&mut self) {
+        self.stats.scan += (self.memo.len() * 4
+            + self.eqs.len()
+            + self.prunes.len()
+            + self.atoms.len()
+            + self.masks.len()
+            + self.lvl_k.len()
+            + self.a.table_slots()) as u64;
         self.a.reset();
         self.d.clear();
         let mut i = 0;

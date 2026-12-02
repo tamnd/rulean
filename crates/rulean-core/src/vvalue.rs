@@ -294,6 +294,10 @@ impl VArena {
         });
     }
 
+    pub fn table_slots(&self) -> usize {
+        self.value_table.capacity() + self.env_table.capacity() + self.sub_table.capacity()
+    }
+
     /// Removes all nodes and all memos. The arrays and the tables keep their capacity.
     pub fn reset(&mut self) {
         self.recs.truncate(0);

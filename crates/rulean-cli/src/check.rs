@@ -552,6 +552,14 @@ fn check_sequential(
     }
     rep.f_stats = c.f_stats;
     rep.v_stats = c.vs.stats;
+    eprintln!(
+        "VSCAN scan {} resets {} accepted {} declined {} work {}",
+        c.vs.stats.scan,
+        c.vs.stats.resets,
+        c.vs.stats.accepted,
+        c.vs.stats.declined,
+        c.vs.stats.work()
+    );
     rep.steps = c.steps + c.vs.stats.work();
     rep.interns = c.st.interns();
     rep.probes = c.st.probe_stats();

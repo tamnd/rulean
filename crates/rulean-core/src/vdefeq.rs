@@ -85,6 +85,12 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         if self.vs.bad {
             return false;
         }
+        // A closed computation against a `Bool` or `Nat` value goes to engine G first, as in `ground_defeq` of engine R (spec perf/19.33).
+        if x != y
+            && let Some(r) = self.v_eq_ground(x, y)
+        {
+            return r;
+        }
         // Two applications of the same head compare their arguments before lazy delta, as in the official algorithm.
         let t0 = self.vs.stats.try_stops;
         if x == y || self.v_try_struct(x, y, d) {

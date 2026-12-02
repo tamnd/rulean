@@ -5,7 +5,7 @@
 //! The major premise of a recursor can also become a constructor application by the K rule, by structure eta, by the change of a `Nat` literal or a `String` literal to its constructor form. These steps follow `to_ctor_when_k`, `to_ctor_when_struct` and `string_lit_to_constructor` of engine R.
 
 use rulean_nat::Nat;
-use rulean_store::{Base, Expr, ExprId, LevelListId, Literal, NameId, NatId, Raw};
+use rulean_store::{Base, LevelListId, Literal, NameId, NatId};
 
 use crate::env::ConstKind;
 use crate::pin::{PIN_NAT, PIN_STRING};
@@ -557,32 +557,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         }
     }
 
-    /// The value of `v` from engine G, if `v` has a source term (`v_note_origin`) and engine G computes a `Bool` or a `Nat` value of the term. Engine G does not make values in the arena, so a large computation does not stop engine V on the arena bound (spec perf/19.33).
-    fn v_ground_origin(&mut self, v: VId) -> Option<VId> {
-        let e = match self.vs.origin.get(Raw::from(v.0), 0) {
-            Some(e) => ExprId(e),
-            None => return None,
-        };
-        let w = match self.ground_scalar(e) {
-            Some(w) => w,
-            None => return None,
-        };
-        if w == self.b.e_bool_true || w == self.b.e_bool_false {
-            return Some(self.v_bool(w == self.b.e_bool_true));
-        }
-        if w == self.b.e_nat_zero {
-            return Some(self.v_nat_lit(Nat::zero()));
-        }
-        match self.st.node(w) {
-            Expr::Lit(Literal::Nat(id)) => {
-                let x = self.st.nat(id).clone();
-                Some(self.v_nat_lit(x))
-            }
-            _ => None,
-        }
-    }
-
-    fn v_bool(&mut self, x: bool) -> VId {
+    pub(crate) fn v_bool(&mut self, x: bool) -> VId {
         let c = if x {
             self.b.bool_true
         } else {

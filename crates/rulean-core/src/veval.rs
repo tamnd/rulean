@@ -220,6 +220,8 @@ pub struct VState {
     pub(crate) scratch_gen: u32,
     /// The level of the sort of the last type that `v_check_type` accepted. `check_constant_val` clears it before the type check, so it is `None` if engine V did not accept the type of the current constant.
     pub(crate) type_level: Option<LevelId>,
+    /// The source term of a `Nat` operation, at the key (value, 0). The term has no loose bound variable and the value is its value under the identity substitution, so engine G can compute the value from the term (spec perf/19.33).
+    pub(crate) origin: crate::memo::Memo,
     pub stats: VStats,
 }
 
@@ -396,6 +398,7 @@ impl VState {
         self.rdepth = 0;
         self.cut_hi = 0;
         self.env_len = 0;
+        self.origin.clear();
         self.stats.resets += 1;
     }
 
@@ -685,8 +688,28 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
                 i += 1;
             }
         }
+        if !self.vs.bad && n == 2 && sub == VSub::ID {
+            self.v_note_origin(e, f, args[0], args[1], r);
+        }
         self.give_vec(args);
         if self.vs.bad { VId::NONE } else { r }
+    }
+
+    /// Records `e` as the source term of the value `r`, if `e` is a binary `Nat` operation `f a b` with no loose bound variable and an argument that is not a literal. Then `v_nat_step` can give the term to engine G, which computes the value with no new values in the arena (spec perf/19.33).
+    fn v_note_origin(&mut self, e: ExprId, f: ExprId, a: ExprId, b: ExprId, r: VId) {
+        let c = match self.st.node(f) {
+            Expr::Const(c, ls) if ls == self.st.level_list_empty() => c,
+            _ => return,
+        };
+        if self.nat_op_name_index(c) >= self.b.nat_op_names.len() {
+            return;
+        }
+        let lit_a = matches!(self.st.node(a), Expr::Lit(_));
+        let lit_b = matches!(self.st.node(b), Expr::Lit(_));
+        if (lit_a && lit_b) || crate::expr::has_loose_bvars(&self.st, e) {
+            return;
+        }
+        self.vs.origin.put(Raw::from(r.0), 0, e.0);
     }
 
     /// `f` applied to the values `stk[b..b + n]`, the first value first. When the head is a neutral value, the values that are left go into its spine in one step.

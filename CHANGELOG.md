@@ -4,6 +4,21 @@ All changes that a user can see are in this file. The format follows Keep a Chan
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-02
+
+This release closes the milestone M13 (#344). M13 measured the cost of each step of engine V and tried to make this cost smaller. The step count of engine V is near the least count for its keys, so the gap to the goal of 01 is the cost of one step in the verified subset. On the Arena run, `init` is about 41.3 G instructions against the goal of 22.4 G. No step of M13 gave 1% or more with a correct verdict, so this release has no change to the code.
+
+### Documentation
+
+- Spec perf/19.22 and 19.23 give the check of a lambda and the profile after #342 (#345).
+- Spec perf/19.24 gives the fixed-field layout of the term nodes (#346).
+- Spec perf/19.25 gives two changes of the parse (#347).
+- Spec perf/19.26 gives a mask of the loose bound variables in the store (#348).
+- Spec perf/19.27 gives the parse with no frozen table (#349).
+- Spec perf/19.28 gives a mask of the arguments that a definition uses (#350).
+- Spec perf/19.29 gives the work of engine V that is not necessary (#351).
+- Spec perf/19.30 gives the end of M13 (#352).
+
 ## [0.10.0] - 2026-12-01
 
 This release closes the milestone M12 (#325). On the PGO build of the Arena entry, `init` uses about 37 G instructions, `std` about 68 G, and the perf set 90.58 G. Each Arena test gives the expected verdict, and `--confirm all` gives 0 disagreements on the Arena tests, `init` and `std`.
@@ -664,7 +679,8 @@ This release closes the milestone M12 (#325). On the PGO build of the Arena entr
 - `cargo xtask subset` checks that the core crates stay in the Aeneas subset of spec 10.6. `cargo xtask all` runs it.
 - The core crates declare `#![forbid(unsafe_code)]`.
 
-[Unreleased]: https://github.com/tamnd/rulean/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/tamnd/rulean/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/tamnd/rulean/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/tamnd/rulean/compare/v0.9.1...v0.10.0
 [0.9.1]: https://github.com/tamnd/rulean/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/tamnd/rulean/compare/v0.8.16...v0.9.0

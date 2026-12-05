@@ -51,6 +51,7 @@ pub mod vcheck;
 pub mod vdefeq;
 pub mod vderive;
 pub mod veval;
+pub(crate) mod vground;
 pub mod vinfer;
 pub mod vreduce;
 pub(crate) mod vsame;

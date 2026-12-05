@@ -1024,3 +1024,91 @@ rulean now uses less than each rival on the sum of the perf tests. The goal of 1
 | `short-circuit-and-bad` | 4.28 G | 2.73 G (kefir) |
 
 The next steps are the cost of a `Nat` product in `gf3-matrix-product`, the memo of iota steps of engine G (design 2 of 19.16.5), and the cost of a step of engine R. 19.32.2 shows that a step of engine R makes and interns each new term. A design where engine R makes fewer terms is a change of architecture, and it needs its own section.
+
+## 19.33 Closed computations in engine V
+
+### 19.33.1 The cost of `gf3-matrix-product`
+
+The test multiplies three matrices over GF(3). Each matrix is packed in one `Nat`, and each product does 781 steps. Each step multiplies a number of about 610k bits by a number of about 781 bits, then it does an `xor` and a shift. Before this change, the test used 20.05 G instructions, and the schoolbook rows of `Nat.mul` were 39% of the profile.
+
+The long operand of the product is a masked row of the packed matrix. In this operand, about 3% of the limbs are not zero. The schoolbook product adds one row for each limb of the short operand over the full long operand, so it multiplies each zero limb too.
+
+### 19.33.2 The sparse product
+
+`mul_school` (`rulean-nat/src/limbs.rs`) counts the limbs of the long operand that are not zero. If the short operand has two limbs or more and at most half of the limbs of the long operand are not zero, `sparse_rows` adds one row of the short operand for each limb of the long operand that is not zero. Otherwise the product uses the rows of 19.29 as before. The carry of a row goes up past the end of the row until it stops. The test `sparse_rows_agree_with_num_bigint` compares the product with `num-bigint` for long operands with a stride of 2, 7, 12, 13, 64 and 1000, in the two orders, with random limbs and with limbs that are all ones, and with a run of all ones limbs that makes a long carry.
+
+With the sparse product, `gf3-matrix-product` uses 5.37 G. With engine R alone, it uses 4.21 G. So engine V used 1.16 G before it stopped.
+
+### 19.33.3 Why engine V stopped
+
+Engine V makes a value in the arena for each step, and the values stay in the arena until the reset of 19.13. Each `Nat` result of the test is a `Big` value of about 76 KiB. So the arena grows by more than 1 GiB with few unfolds, and engine V stops on `V_CHECK_BYTES` (or on `RETRY_BYTES` in a retry). Then engine R checks the declaration again from the start, and engine R gives the computation to engine G (19.32). Engine G keeps no value of a step after the step, and its collector frees the heap.
+
+`magma-list-pair-n21` has the same form with a different bound. The declaration compares a closed `Bool` computation with `true`, as in a `decide` proof. Engine V unfolds the full computation with values in the arena, and it stops on `RETRY_WORK`. Engine R then gives the same compare to engine G in `ground_defeq`.
+
+So in each test, engine V meets a closed computation that engine G can do, and engine V does it first with the wrong engine.
+
+### 19.33.4 The change
+
+Engine V gives the closed computations that it meets to engine G, at two sites (`vground.rs`).
+
+1. The source of a `Nat` operation. `v_eval_app` records the source term of a value when the term is a binary `Nat` operation, the substitution is the identity, the term has no loose bound variable and at least one argument is not a literal. The record is in the memo `origin` of `VState`, and `VState::reset` clears it. `v_nat_step` reads the record before it computes the arguments of the operation. If engine G gives a `Bool` or a `Nat` literal for the source term, that literal is the result of the step.
+2. A compare with a scalar. `v_eq_core` calls `v_eq_ground` after `whnf_core`. If one side is `Bool.true`, `Bool.false`, `Nat.zero` or a `Nat` literal, and the other side is a closed application of a constant, the hook can give the compare to engine G. `v_read` reads the other side back as a term, and engine G computes it. The result of the compare is true if the two scalars are equal, and false if not. This is the same compare as `ground_defeq` of engine R.
+
+`v_read` reads back only the parts of a value that need no substitution: a constant applied to such values, a projection of such a value, a literal, a sort, a suspended term with the identity substitution and no loose bound variable, and a binder with an untyped closure, the empty environment and the identity substitution. A local of engine V gives no term. `v_read` visits at most 4096 nodes. Each value goes to the hook at most one time between two resets (the memo `origin`).
+
+Engine G gives a result only when it computes a constructor or a literal (19.32.3). Each result of the two sites is thus the result of the same steps in engine V, and the change does not make a new accept. A false result of the compare is a false of a closed compare of two different scalars, which is correct, and rule 2 of 05.1 does not change: a declaration that engine V does not accept still goes to engine R.
+
+### 19.33.5 Engine G is not always the faster engine
+
+The first form of site 2 gave each compare to engine G at once. The sum of the perf tests went from 61.08 G to 65.74 G, because `grind-field-kernel-cancel` went from 5.94 G to 18.14 G. A profile of this test puts 85% of the count in engine G. A measure build counts the steps of engine G for each call of the hook:
+
+| Test | Calls that engine G computes | Calls with more than 2^20 steps | Steps of engine G |
+|---|---|---|---|
+| `magma-list-pair-n21` | 9 | 1 | 37.4 million |
+| `grind-field-kernel-cancel` | 51 | 20 | 91.3 million |
+
+The 20 large calls of `grind-field-kernel-cancel` compare `Lean.Grind.CommRing.Expr.cancelInvs_cert ctx p q` with `true`, with about 4.5 million steps of engine G each. The same measure build also lets engine V compute each of these values before engine G, with its own bound. Engine V computes each certificate with less than 2^19 work, and the test used 5.94 G with engine V alone. So engine V is the faster engine on these certificates. On the large call of `magma-list-pair-n21` (`Decidable.decide (EquationLHS ...)` with `Nat.decidableForallFin`), engine V stops on the arena bound of 256 MiB after about 2.6 million work, and engine G computes the value with 37.4 million steps.
+
+Two facts follow.
+
+1. The hook must not give a value to engine G before engine V tries it. The hook now runs `v_probe` first. Engine V computes the value with at most 2^20 work (`PROBE_WORK`) and 64 MiB of arena growth (`PROBE_BYTES`). If engine V does not stop, the hook gives no result, and the compare goes on with the value that engine V computed. If engine V stops on these bounds, the state of engine V goes back to the state before the probe, as after a stop of `v_try_struct`, and engine G computes the value. The bound is twice the largest work of a certificate.
+2. The hook must not run in `v_try_struct`. A compare there is a guess (19.8), and the probe does work that the check may not need. With the hook in `v_try_struct`, `std` used 84.47 G in place of 83.64 G. Now a counter `tries` of `VState` holds the nesting of `v_try_struct`, and the hook does not run while it is not 0. A pair that the try does not decide comes back in `v_retry_struct` (19.31.6), and the hook runs there.
+
+### 19.33.6 The measures
+
+The instruction counts are of a build without PGO on server4.
+
+| Test | Before | Sparse product | Source hook | Compare hook first form | Probe and no hook in a try |
+|---|---|---|---|---|---|
+| `gf3-matrix-product` | 20.05 G | 5.37 G | 4.18 G | 4.18 G | 4.18 G |
+| `magma-list-pair-n21` | 15.47 G | 15.47 G | 15.49 G | 9.35 G | 10.83 G |
+| `magma-list-pair-n7` | 2.27 G | 2.27 G | 2.27 G | 0.86 G | 2.21 G |
+| `grind-field-kernel-cancel` | 5.96 G | 5.96 G | 5.94 G | 18.14 G | 5.97 G |
+| `init` | 46.11 G | 46.11 G | 46.28 G | 45.66 G | 46.31 G |
+| `std` | 83.37 G | 83.37 G | 83.64 G | 83.54 G | 83.72 G |
+| Sum of the 44 perf tests | 76.96 G | 62.28 G | 61.08 G | 65.74 G | 56.39 G |
+
+No other perf test changes by more than 0.05 G against the source hook, and no exit code changes. The 238 verdicts of the Arena tests are correct, and `--confirm all` gives 0 disagreements on `init`, `std` and the Arena tests. On `magma-list-pair-n21` and `magma-list-pair-n7`, the probe costs 1.48 G and 1.35 G against the first form of the hook, because engine V does its 2^20 work before engine G. This is the cost of the rule that engine V tries first, and the first form cost 12.2 G on `grind-field-kernel-cancel`.
+
+| Kernel | Sum | Ratio |
+|---|---|---|
+| kefir | 85.59 G | 1.52 |
+| gruszka | 97.69 G | 1.73 |
+| nano-lean | 100.78 G | 1.79 |
+| nanoda | 1108.04 G | 19.65 |
+| official | 1327.72 G | 23.55 |
+
+On the sum of the perf tests, rulean is now more than 10 times faster than nanoda and official. It is not 10 times faster than the fastest rivals.
+
+### 19.33.7 The tests where rulean is behind
+
+The fastest rival of each test is from the Arena results of 2026-11-30. `gf3-matrix-product` (4.18 G against 4.62 G), `magma-list-pair-n21` (10.83 G against 13.38 G) and `grind-field-kernel-cancel` (5.97 G against 12.93 G) are now faster than each rival. These tests are still slower than the fastest rival:
+
+| Test | rulean | Fastest rival |
+|---|---|---|
+| `magma-list-deep-n36` | 7.86 G | 1.33 G (rpylean) |
+| `magma-list-pair-n7` | 2.21 G | 0.64 G (rpylean) |
+| `short-circuit-and-bad` | 4.31 G | 2.73 G (kefir) |
+| `refute-cheap-last` | 0.54 G | 0.01 G (kefir) |
+
+The next steps are the cost of `magma-list-deep-n36`, where engine V does most of the work in `v_retry_struct`, and the cost of `init` and `std` (46.31 G and 83.72 G against the goals of 23.7 G and 36.4 G of 18.5).

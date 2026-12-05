@@ -184,8 +184,53 @@ pub fn mul_school(a: &[u64], b: &[u64]) -> Vec<u64> {
     let nl = used_len(long);
     let ns = used_len(short);
     let mut r = zeros(nl + ns);
-    school_rows(&mut r, &long[..nl], &short[..ns]);
+    if ns >= 2 && 2 * nonzero(&long[..nl]) <= nl {
+        sparse_rows(&mut r, &long[..nl], &short[..ns]);
+    } else {
+        school_rows(&mut r, &long[..nl], &short[..ns]);
+    }
     r
+}
+
+/// The number of limbs that are not zero.
+fn nonzero(a: &[u64]) -> usize {
+    let mut n = 0;
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != 0 {
+            n += 1;
+        }
+        i += 1;
+    }
+    n
+}
+
+/// Writes `long * short` into `r`, which has at least `long.len() + short.len()` limbs and is zero. Each limb of `long` that is not zero adds one row `y * short` at its offset, and a limb that is zero adds nothing. So the count of limb products is the count of limbs of `long` that are not zero, times the length of `short` (spec perf/19.33).
+fn sparse_rows(r: &mut [u64], long: &[u64], short: &[u64]) {
+    let ns = short.len();
+    let mut j = 0;
+    while j < long.len() {
+        let y = long[j] as u128;
+        if y != 0 {
+            let mut c: u64 = 0;
+            let mut i = 0;
+            while i < ns {
+                let t = r[j + i] as u128 + y * short[i] as u128 + c as u128;
+                r[j + i] = t as u64;
+                c = (t >> 64) as u64;
+                i += 1;
+            }
+            // The carry goes up until a limb does not overflow. The full product fits in `r`, so the carry stops in `r`.
+            let mut k = j + ns;
+            while c != 0 {
+                let t = r[k] as u128 + c as u128;
+                r[k] = t as u64;
+                c = (t >> 64) as u64;
+                k += 1;
+            }
+        }
+        j += 1;
+    }
 }
 
 /// Writes `long * short` into `r`, which has at least `long.len() + short.len()` limbs and is zero.

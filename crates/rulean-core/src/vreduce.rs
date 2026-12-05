@@ -459,6 +459,9 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         if op >= self.b.nat_op_names.len() || !self.pin_on(1 << op) {
             return VId::NONE;
         }
+        if let Some(w) = self.v_ground_origin(v) {
+            return w;
+        }
         let a1 = self.vs.a.spine_arg(sp, 0);
         let a2 = self.vs.a.spine_arg(sp, 1);
         let w1 = self.v_whnf(a1);
@@ -554,7 +557,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         }
     }
 
-    fn v_bool(&mut self, x: bool) -> VId {
+    pub(crate) fn v_bool(&mut self, x: bool) -> VId {
         let c = if x {
             self.b.bool_true
         } else {

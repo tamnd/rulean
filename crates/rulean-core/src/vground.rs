@@ -67,7 +67,8 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         } else {
             return None;
         };
-        let app = matches!(self.vs.a.node(t), VNode::Neu(VHead::Const(..), sp) if sp != VSpine::NIL);
+        let app =
+            matches!(self.vs.a.node(t), VNode::Neu(VHead::Const(..), sp) if sp != VSpine::NIL);
         if !app || self.vs.a.is_open(t) {
             return None;
         }
@@ -100,7 +101,11 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         let end = self.vs.work_end;
         let bytes = self.vs.bytes_end;
         let cap = self.vs.stats.work() + PROBE_WORK;
-        self.vs.work_end = if cap < self.vs.check_end { cap } else { self.vs.check_end };
+        self.vs.work_end = if cap < self.vs.check_end {
+            cap
+        } else {
+            self.vs.check_end
+        };
         let bcap = self.vs.a.live_bytes() + PROBE_BYTES;
         if bcap < bytes {
             self.vs.bytes_end = bcap;
@@ -109,7 +114,8 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         let rdepth = self.vs.rdepth;
         let n = self.vs.stk.len();
         let _ = self.v_whnf(v);
-        let hit = self.vs.stats.work() > self.vs.work_end || self.vs.a.live_bytes() > self.vs.bytes_end;
+        let hit =
+            self.vs.stats.work() > self.vs.work_end || self.vs.a.live_bytes() > self.vs.bytes_end;
         self.vs.work_end = end;
         self.vs.bytes_end = bytes;
         if self.vs.bad && hit {

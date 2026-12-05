@@ -8,11 +8,13 @@ All changes that a user can see are in this file. The format follows Keep a Chan
 
 - A schoolbook `Nat` product skips the zero limbs of the long operand when at most half of its limbs are not zero. Engine V gives a closed `Nat` operation to engine G before it computes the arguments, and it gives a closed compare with a `Bool` or `Nat` value to engine G when engine V does not compute the value with 2^20 work. On a build without PGO, `gf3-matrix-product` goes from 20.05 G to 4.18 G instructions, `magma-list-pair-n21` goes from 15.47 G to 10.83 G, and the sum of the perf tests goes from 76.96 G to 56.39 G (-26.7%). `init` and `std` go up by less than 0.5%.
 - Engine G now runs on terms with free variables. The machine is lazy, so a free variable that the computation does not read stays in its thunk, and a step that reads a free variable stops engine G. On a build without PGO, `short-circuit-and-bad` goes from 23.94 G to 4.28 G instructions, and the sum of the perf tests goes from 96.63 G to 76.96 G (-20.4%). `init` and `std` do not change.
+- Engines F and R compare the pairs of atoms of two argument lists first: a constant with no arguments, a literal or a sort. A false atom pair then stops the compare before a pair that needs a long computation. Engine R does not try structure eta on two applications of the same constructor with all their arguments. `refute-cheap-last` goes from 538 M to 12 M instructions. The mask table of engine V uses 0 as its free key, so the table comes from the allocator as zero pages and the first check of engine V does not fill it.
 
 ### Documentation
 
 - The spec section perf/19.32 gives the root cause of the cost of `short-circuit-and-bad`, the change to engine G and the measures.
 - The spec section perf/19.33 gives the cost of the closed computations in engine V, the sparse product, why engine G is not always the faster engine, and the measures.
+- The spec section perf/19.34 gives the cost of `refute-cheap-last`, the order of the argument compares, the start cost of engine V, and a `callgrind` profile of `magma-list-deep-n36`.
 
 ## [0.11.1] - 2026-12-02
 

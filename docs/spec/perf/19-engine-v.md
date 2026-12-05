@@ -1112,3 +1112,64 @@ The fastest rival of each test is from the Arena results of 2026-11-30. `gf3-mat
 | `refute-cheap-last` | 0.54 G | 0.01 G (kefir) |
 
 The next steps are the cost of `magma-list-deep-n36`, where engine V does most of the work in `v_retry_struct`, and the cost of `init` and `std` (46.31 G and 83.72 G against the goals of 23.7 G and 36.4 G of 18.5).
+
+## 19.34 The order of the argument compares, and the start cost of engine V
+
+### 19.34.1 The cost of `refute-cheap-last`
+
+`refute-cheap-last` declares `Eq (Prod N Bool) (Prod.mk (count 200) false) (Prod.mk (count 201) true)` as a theorem, and the check must give false for the compare of the two pairs. kefir uses 0.007 G instructions and nano-lean uses 0.013 G. rulean used 0.538 G. `refute-cheap-first` has the same pairs with the cheap field first, and rulean used 0.021 G on it.
+
+Engine V declines this declaration, and engines F and R then check it. Both engines compared the arguments of `Prod.mk` from the first to the last. So they computed `count 200` against `count 201` first, which is about 64,000 iota steps. Engine R then did the same computation again in `try_eta_struct`, because the two sides are applications of a constructor of a structure. kefir compares a pair of constants before the other pairs.
+
+### 19.34.2 Atoms first
+
+`is_def_eq_app` of engine R and `conv_spines` of engine F now compare the arguments in two passes. The first pass compares each pair where both sides are atoms: a constant with no arguments, a literal or a sort. The second pass compares the other pairs. The result is the conjunction of the compares of all pairs, so the order does not change the result. Only the cost changes: an atom pair is cheap, and a false atom pair stops the compare before a pair that needs a long computation. The test of an atom reads the form of the term or the value, with no evaluation.
+
+### 19.34.3 Structure eta on two applications of the same constructor
+
+`is_def_eq_whnf` of engine R does not try structure eta when both sides are applications of the same constructor with all its arguments. For such a pair, structure eta compares the types, which are the same inductive type applied to the parameters, and then the fields. This is the compare of `is_def_eq_app` that failed before, so structure eta gives the same false at the same cost.
+
+### 19.34.4 The start cost of engine V
+
+After the change of 19.34.2, `refute-cheap-last` and `refute-cheap-first` used 11.7 M instructions each, and `--engine R` used 4.2 M. The parse of the file uses 1.3 M. A profile of 150 runs of the small test showed that `make_ready` of engine V filled a mask table of 2^20 entries of 16 bytes with the free key `Raw::MAX`. This loop used about 9 M instructions, so each check of a small export paid it once.
+
+The first fix made the table start with 2^12 entries and grow by 2 bits up to 2^20, as the memos of 19.9. This saved the fill on a small export, but `init` and `std` used 0.15 G and 0.26 G more instructions. A version that grew in one step from 2^12 to 2^20 and kept the entries gave the same loss on `init`. So the loss came from each lookup and not from the growth: a lookup read the size of the table from memory and a counter of new entries was written. Both versions were not merged.
+
+The merged fix keeps the table of 2^20 entries and changes the free key to 0. An entry is the key of the term plus 1 and the mask. The table is `vec![[0u64; 2]; 1 << 20]`, which the allocator gives as zero pages, so no loop writes the entries, and a lookup does the same work as before. The cost of a page moves to the kernel when the page is first written, and the Arena does not count kernel instructions.
+
+### 19.34.5 The measures
+
+The instruction counts are of a build without PGO on server4.
+
+| Test | Before | Atoms first and the new mask table |
+|---|---|---|
+| `refute-cheap-last` | 537.96 M | 11.74 M |
+| `refute-cheap-first` | 21.19 M | 11.74 M |
+| `init` | 46.32 G | 46.36 G |
+| `std` | 83.72 G | 83.81 G |
+| Sum of the 44 perf tests | 56.39 G | 55.48 G |
+
+| Variant | `init` | `std` |
+|---|---|---|
+| Before | 46.32 G | 83.72 G |
+| Atoms first only | 46.32 G | 83.71 G |
+| Mask table that grows by 2 bits only | 46.47 G | 83.98 G |
+| Atoms first and the mask table that grows by 2 bits | 46.47 G | 83.98 G |
+| Atoms first and the mask table that grows in one step | 46.45 G | 83.95 G |
+| Atoms first and the mask table with the free key 0 (merged) | 46.36 G | 83.81 G |
+
+The 238 verdicts of the Arena tests are correct, and `--confirm all` gives 0 disagreements on `init`, `std` and the Arena tests. On the small tests, rulean still uses about 7 M instructions more than engine R alone. A profile shows that this cost is spread over the start of the worker thread, the hash of the file, the allocation of the other tables of engine V and the store tables. No single table is the cause.
+
+### 19.34.6 Where engine V spends time on `magma-list-deep-n36`
+
+`magma-list-deep-n36` uses 7.87 G, and the fastest rival is rpylean with 1.33 G. The report of the check gives 3.41 M unfolds and 3.41 M fires of derived rules (spec perf/21) in engine V, and 189 k evals. A build that gives each closed compare to engine G with no probe of engine V (19.33.5) does not change the count of this test (7.86 G), so engine G does not run on it and the cost is in engine V.
+
+A sample profile on server4 put 43% of the samples in `mk_neu` and 14% in `mk`, the hash-cons of engine V. A measure build with counters gave 4.46 M calls of `mk_neu` on this test, with 0.5 extra probes for each call, so the walks are short. server4 is an AMD virtual machine with no precise sampling, and a sample there falls on the instruction that waits for a cache miss. So a profile of samples on server4 is not a measure of the instructions that the Arena counts. The next profiles use `callgrind` on server3, which counts each instruction. Under `callgrind`, `sha256::compress` costs more than on the Arena, because valgrind does not run the SHA instructions of the CPU.
+
+`callgrind` gives 8.02 G instructions for the test. 96% of them are under one call of `v_retry_struct`, and 40% are under `v_probe` in it. The flat profile is the derived rules of engine V: `v_whnf` of `vderive.rs` 11.6%, `v_subst` 15.4%, `mk_neu` 11.7% with its table, `spine_push_args` 3.5% and `mk` 2.9%. So the probe of 19.33.5 stops on its bound, and then engine V does the full computation again with no help from engine G.
+
+The declaration `countermodel` binds the table of the magma with nested `let` terms, which the list notation of the elaborator makes for a long list. The goal is `forall x y : Fin 36, x = y * (y * (x * (y * x)))`, and each product reads the table with `getElem!`. So the check does 1296 pairs, 4 reads for each pair and about 648 steps of the list for each read. This is about 3.4 M list steps, and it agrees with the 3.41 M fires of engine V. Engine V uses about 2300 instructions for each list step. rpylean uses about 400 instructions for each list step, with its compiled machine and its JIT.
+
+A measure build with counters gave the reason why engine G does not run. `v_eq_ground` is reached 3 times. One probe ends in its bounds, and two probes stop on their bounds. For these two, `v_read` gives no term, because it reads more than its bound of 4096 nodes: the value of the table has more than 4096 nodes, `v_read` reads a shared value again at each use, and `v_read` did not read a value with an environment.
+
+A build where `v_read` reads the entries of an environment, keeps the term of each node in the origin memo and has a bound of 2^16 nodes gives the decide term to engine G. Then `magma-list-deep-n36` uses 29.42 G, against 7.85 G before. So engine G uses about 6400 instructions for each list step, and on this test it is slower than engine V. The other tests do not change. This build is not merged. Each engine is far from the cost of rpylean for each step, and the next step is a profile of engine G on this test.

@@ -157,13 +157,6 @@ struct PruneEntry {
     r: u32,
 }
 
-/// An entry of the mask table.
-#[derive(Clone, Copy, Debug)]
-struct MaskEntry {
-    k: Raw,
-    v: u64,
-}
-
 /// The state of engine V of one checker: the arena, the memos and the scratch stack.
 #[derive(Clone, Debug, Default)]
 pub struct VState {
@@ -174,8 +167,8 @@ pub struct VState {
     memo: Vec<EvalEntry>,
     /// The last eval result of each (term, substitution), with its environment. A miss of the eval memo uses it if the two environments agree on each entry that the term reads.
     projs: Vec<EvalEntry>,
-    /// The masks of the terms, at the key of the term. An entry is free if its key is `Raw::MAX`.
-    masks: Vec<MaskEntry>,
+    /// The masks of the terms. An entry is the key of the term plus 1 and the mask, and an entry is free if its key is 0. With 0 as the free key, the table comes from the allocator as zero pages, and no loop writes its 2^20 entries: that loop cost about 9 M instructions at the first check of engine V (spec perf/19.34).
+    masks: Vec<[u64; 2]>,
     /// The values of the sorts, the constants and the literals, at the key (term, substitution). An entry is free if its value is `u32::MAX`.
     atoms: Vec<EvalEntry>,
     /// The prune memo: the result of `v_prune_at` at the key (environment, number of entries, mask). An entry is free if its result is `u32::MAX`.
@@ -246,13 +239,7 @@ impl VState {
         self.alloc_eval(EVAL_BITS_START);
         self.alloc_eq(EQ_BITS_START);
         let mut i;
-        let m = 1usize << MASK_BITS;
-        self.masks = Vec::with_capacity(m);
-        i = 0;
-        while i < m {
-            self.masks.push(MaskEntry { k: Raw::MAX, v: 0 });
-            i += 1;
-        }
+        self.masks = alloc::vec![[0u64; 2]; 1usize << MASK_BITS];
         let t = 1usize << ATOM_BITS;
         self.atoms = Vec::with_capacity(t);
         i = 0;
@@ -389,8 +376,9 @@ impl VState {
         // The mask of a frozen term stays valid. A scratch handle can name a different term after a reset.
         i = 0;
         while i < self.masks.len() {
-            if self.masks[i].k != Raw::MAX && ExprId(self.masks[i].k).tier() == Tier::Scratch {
-                self.masks[i].k = Raw::MAX;
+            let k = self.masks[i][0];
+            if k != 0 && ExprId((k - 1) as Raw).tier() == Tier::Scratch {
+                self.masks[i][0] = 0;
             }
             i += 1;
         }
@@ -411,7 +399,7 @@ impl VState {
             + self.memo.capacity() * core::mem::size_of::<EvalEntry>() * 2
             + self.infers.capacity() * core::mem::size_of::<InferEntry>() * 2
             + self.eqs.capacity() * core::mem::size_of::<EqEntry>()
-            + self.masks.capacity() * core::mem::size_of::<MaskEntry>()
+            + self.masks.capacity() * core::mem::size_of::<[u64; 2]>()
             + self.prunes.capacity() * core::mem::size_of::<PruneEntry>()
             + self.atoms.capacity() * core::mem::size_of::<EvalEntry>()
             + self.lvl_k.capacity() * 12
@@ -946,8 +934,8 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             return FULL;
         }
         let slot = mask_slot(e);
-        if self.vs.masks[slot].k == e.0 {
-            return self.vs.masks[slot].v;
+        if self.vs.masks[slot][0] == e.0 as u64 + 1 {
+            return self.vs.masks[slot][1];
         }
         if depth >= MASK_DEPTH {
             return low_bits(range);
@@ -966,8 +954,8 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             Expr::Proj(p) => self.v_mask_at(p.expr, k),
             _ => low_bits(range),
         };
-        self.vs.masks[slot].k = e.0;
-        self.vs.masks[slot].v = m;
+        self.vs.masks[slot][0] = e.0 as u64 + 1;
+        self.vs.masks[slot][1] = m;
         m
     }
 

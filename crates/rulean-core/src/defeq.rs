@@ -341,14 +341,56 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         let tf = expr::app_args(&self.st, t, &mut t_args);
         let sf = expr::app_args(&self.st, s, &mut s_args);
         let mut ok = t_args.len() == s_args.len() && self.is_def_eq(tf, sf);
+        // The pairs of atoms come first (spec perf/19.34). The result is the conjunction of the compares of the pairs, so the order does not change it, but an atom pair is cheap and can refute the compare before a pair that needs a long computation.
         let mut i = 0;
         while ok && i < t_args.len() {
-            ok = self.is_def_eq(t_args[i], s_args[i]);
+            if self.atom_pair(t_args[i], s_args[i]) {
+                ok = self.is_def_eq(t_args[i], s_args[i]);
+            }
+            i += 1;
+        }
+        i = 0;
+        while ok && i < t_args.len() {
+            if !self.atom_pair(t_args[i], s_args[i]) {
+                ok = self.is_def_eq(t_args[i], s_args[i]);
+            }
             i += 1;
         }
         self.give_vec(t_args);
         self.give_vec(s_args);
         ok
+    }
+
+    /// True if `t` and `s` are both a constant, a literal or a sort.
+    fn atom_pair(&self, t: ExprId, s: ExprId) -> bool {
+        let a = matches!(
+            self.st.node(t),
+            Expr::Const(..) | Expr::Lit(_) | Expr::Sort(_)
+        );
+        a && matches!(
+            self.st.node(s),
+            Expr::Const(..) | Expr::Lit(_) | Expr::Sort(_)
+        )
+    }
+
+    /// True if `t` and `s` are applications of the same constructor with all its arguments. For such a pair, structure eta compares the types, which are the same inductive type applied to the parameters, and then the fields, so its result is the result of `is_def_eq_app`, and `is_def_eq_whnf` does not try it again.
+    fn same_full_ctor(&mut self, t: ExprId, s: ExprId) -> bool {
+        let f = expr::app_fn(&self.st, t);
+        let g = expr::app_fn(&self.st, s);
+        let (n, m) = match (self.st.node(f), self.st.node(g)) {
+            (Expr::Const(n, _), Expr::Const(m, _)) => (n, m),
+            _ => return false,
+        };
+        if n != m {
+            return false;
+        }
+        match self.ctor_shape(n) {
+            Some((_, nparams, nfields)) => {
+                let k = (nparams + nfields) as usize;
+                expr::app_num_args(&self.st, t) == k && expr::app_num_args(&self.st, s) == k
+            }
+            None => false,
+        }
     }
 
     /// `is_def_eq_proof_irrel`: two proofs of the same proposition are equal.
@@ -790,7 +832,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             self.note(Rule::EtaFn, anon);
             return true;
         }
-        if self.try_eta_struct(t_n, s_n) {
+        if !self.same_full_ctor(t_n, s_n) && self.try_eta_struct(t_n, s_n) {
             self.note(Rule::EtaStruct, anon);
             return true;
         }

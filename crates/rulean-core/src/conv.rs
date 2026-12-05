@@ -1085,16 +1085,37 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         let n = self.va.spine_push_args(s1, &mut self.vstk);
         let b2 = self.vstk.len();
         self.va.spine_push_args(s2, &mut self.vstk);
+        // The pairs of atoms come first, as in `is_def_eq_app` (spec perf/19.34).
         let mut ok = true;
         let mut i = 0;
         while ok && i < n {
             let x = self.vstk[b1 + i];
             let y = self.vstk[b2 + i];
-            ok = self.conv(x, y);
+            if self.atom_value(x) && self.atom_value(y) {
+                ok = self.conv(x, y);
+            }
+            i += 1;
+        }
+        i = 0;
+        while ok && i < n {
+            let x = self.vstk[b1 + i];
+            let y = self.vstk[b2 + i];
+            if !(self.atom_value(x) && self.atom_value(y)) {
+                ok = self.conv(x, y);
+            }
             i += 1;
         }
         self.vstk.truncate(b1);
         ok
+    }
+
+    /// True if `v` is a sort, a literal or a constant with no arguments. The form is read with no evaluation.
+    fn atom_value(&self, v: ValueId) -> bool {
+        match self.va.get(v) {
+            Value::Sort(_) | Value::Lit(_) | Value::Small(..) => true,
+            Value::Neu(Head::Const(..), sp) => sp == SpineId::NIL,
+            _ => false,
+        }
     }
 
     fn conv_heads(&mut self, h1: Head, h2: Head) -> bool {

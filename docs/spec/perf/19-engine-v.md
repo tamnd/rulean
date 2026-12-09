@@ -410,7 +410,7 @@ The study finds no single cause of the gap in the check. Each measured differenc
 
 So rulean builds with PGO:
 
-- `scripts/pgo-build.sh` builds an instrumented rulean, checks each export of the Arena tarball with `--profile v4.35 --threads 1`, merges the counts, and builds rulean again with the profile. The tarball is the download of `scripts/arena-fetch.sh`. A hosted copy of `init` would give about 1 G more on `init`, but it is one more file to keep, so it is not used now.
+- `scripts/pgo-build.sh` builds an instrumented rulean, checks each export of the Arena tarball with `--profile v4.35 --threads 1`, merges the counts, and builds rulean again with the profile. The tarball is the download of `scripts/arena-fetch.sh`. A hosted copy of `init` would give about 1 G more on `init`, but it is one more file to keep, so it was not used then. Section 19.36 adds `init` to the training set on Linux, made from the official release of Lean.
 - The Arena entry (`docs/arena/rulean.yaml`) builds with this script.
 - The release workflow has a job that makes one profile for each target. The two builders of the target use that profile, so the job verify still compares two builds of the same input (spec 12.6). The profile is a release asset, so a person can build the same binary again.
 
@@ -1173,3 +1173,75 @@ The declaration `countermodel` binds the table of the magma with nested `let` te
 A measure build with counters gave the reason why engine G does not run. `v_eq_ground` is reached 3 times. One probe ends in its bounds, and two probes stop on their bounds. For these two, `v_read` gives no term, because it reads more than its bound of 4096 nodes: the value of the table has more than 4096 nodes, `v_read` reads a shared value again at each use, and `v_read` did not read a value with an environment.
 
 A build where `v_read` reads the entries of an environment, keeps the term of each node in the origin memo and has a bound of 2^16 nodes gives the decide term to engine G. Then `magma-list-deep-n36` uses 29.42 G, against 7.85 G before. So engine G uses about 6400 instructions for each list step, and on this test it is slower than engine V. The other tests do not change. This build is not merged. Each engine is far from the cost of rpylean for each step, and the next step is a profile of engine G on this test.
+
+## 19.35 The exact profile of `init` after #363
+
+The sample profiles of 19.34.6 put a sample on the instruction after a cache miss, so a function with many misses gets too many samples. This section uses `callgrind` on server3, which counts each instruction. The build is main after #363, with no PGO. The run is `rulean check --threads 1 --profile v4.35` on `init`, with no `--report`. Valgrind does not run the SHA instructions of the CPU, so the count has the portable `sha256::compress`. The total is 89.00 G, and the count without `sha256` is 41.26 G.
+
+### 19.35.1 The parts
+
+| Part | Count | Share |
+|---|---|---|
+| `v_eval` and `v_eval_node` | 7.00 G | 17.0% |
+| The parse (`fast_line`, `Cur::num`, the hash-cons of the export nodes) | about 6.7 G | 16% |
+| `v_mask_at`, `v_agree` and `v_prune_at` | 4.68 G | 11.3% |
+| `v_infer` | 2.76 G | 6.7% |
+| `mk_neu` | 2.42 G | 5.9% |
+| `same_tm` | 2.11 G | 5.1% |
+| `push_env` | 2.03 G | 4.9% |
+| `app_args` | 1.76 G | 4.3% |
+| `Table::put` | 1.22 G | 3.0% |
+
+No function has more than 9.4%. By source file, the bounds checks of the slices (`slice/index.rs`) are 3.46 G (8.4%), and the code of `Vec` (`vec/mod.rs` and `raw_vec/mod.rs`) is 3.45 G (8.4%). These costs are in each hot function, and no function has more than 0.3 G of them. The allocator and the copies of the C library are less than 0.2 G.
+
+### 19.35.2 The push of an environment
+
+The sample profile of 19.34.6 showed most samples of `push_env` on the walk of its table. A measure build with counters gives these counts on `init`, at 8.39 M pushes:
+
+| Count | Value |
+|---|---|
+| Steps of the walk | 8.44 M (1.006 for each push) |
+| Pushes that find their frame in the table | 5.47 M (65%) |
+| Mean length of a frame | 4.1 entries |
+
+So the walk has almost no extra step, and the samples were the cache miss of the first slot. `push_env` uses 2.03 G, or about 240 instructions for each push, for the hash of the frame, the probe and, on a miss, the copy of the frame. 19.15.3 and 19.18.2 measured the other designs of the push, and each was slower.
+
+### 19.35.3 Result
+
+The profile is flat, as in 19.15.4 and 19.29.3. The larger parts were each the subject of a measured design: the masks in 19.26, the environment push in 19.15.3 and 19.18.2, the hash of the tables in 19.19.3 and the hash-cons of the parse in 19.27. The rest is the cost of each step in the verified subset, with the bounds checks and the code of `Vec` in each function (19.30).
+
+### 19.35.4 The profile of `std` with PGO
+
+The same count on `std`, with the PGO build of the release, gives 147.70 G in total and 66.03 G without `sha256`. The parts are near the parts of `init`. By function, `v_eval` is 19.96 G, `v_infer` is 9.05 G, `fast_line` is 5.66 G, `same_tm` is 5.03 G, `v_mask_at` is 3.67 G, `Table::put` is 2.04 G and `v_eq` is 2.01 G. PGO puts many small functions into their callers, so these counts are larger than the counts of 19.35.1. By source file, the bounds checks are 6.40 G (9.7%) and the code of `Vec` is 6.53 G (9.9%).
+
+The ratio of `std` to `init` is 1.81 for rulean and 1.65 for official. The parse alone (`--parse-only`, PGO build, `perf stat`) is 7.50 G on `init` and 12.61 G on `std`. In the parse of `std`, `fast_line` is 57.6% of the samples, the SHA thread is 12.2%, the probe of the hash-cons is 10.7% and `intern_name` is 3.4%.
+
+The SHA-256 of the input uses the SHA instructions of the CPU, at about 2.64 instructions for each byte. This is near the minimum of the instructions for one block. The check reads the input a second time to confirm its digest (spec 07, K2), so the digest is about 3.1 G (4%) of `std`. This cost is part of the contract and stays.
+
+## 19.36 PGO trained on `init`
+
+19.18.4 trained the profile on the Arena tarball only, because the tarball does not have `init` and a hosted copy of `init` is one more file to keep. The program `leanexport` of the Lean release makes the export of a module. On server3, `leanexport Init` of the release Lean 4.36.0 for Linux gives a file with the digest `93b61a432ed4241b1d2184de65354e0b98333bf4403a8d63922da18e10b430ba`. This is the same file as the `init` test of the Arena (347,772,063 bytes). The export takes 118 s and 980 MB of memory. So the build can make `init` from an official release, and no file is hosted.
+
+### 19.36.1 The measures
+
+All builds are from the same source, on server3, with `perf stat -e instructions:u`. The perf set is the sum of 44 tests: the 42 perf tests of the Arena on server3, `grind-field-kernel-cancel` and `proj-app-lazy-delta`.
+
+| Training set | `init` | `std` | perf set |
+|---|---|---|---|
+| Arena tarball (19.18.4) | 41.25 G | 74.68 G | 45.19 G |
+| Arena tarball and `init` | 40.67 G (-1.42%) | 73.47 G (-1.63%) | 45.20 G |
+| Arena tarball, `init` and `std` | 40.71 G | 73.56 G | 45.32 G |
+
+Each verdict stays the same. With `init`, the profile gives 1.4% on `init` and 1.6% on `std`, and the perf set does not change. With `std` also, each input is slower than with `init` only, so the training set does not have `std`.
+
+The new `scripts/pgo-build.sh` was run on server3 with no variable set. It made the export of `init` with the digest above, and it trained on 239 exports. Its binary gives 40.67 G on `init`, 73.47 G on `std` and 45.20 G on the perf set. This is the same as the second line of the table, within 0.01%, and no perf test changes by more than 1%. The two binaries are not identical, because the counts of the instrumented run change a little from one run to the next. The release workflow makes one profile for each target, so the two builders of the target still get the same binary.
+
+### 19.36.2 The decision
+
+`scripts/pgo-build.sh` adds `init` to the training set on Linux:
+
+- It downloads the release of Lean 4.36.0 for the machine (x86_64 or aarch64) and checks the digest of the file.
+- It makes the export with `leanexport Init` and checks the digest of the export against the digest above.
+- If a step fails, or on a system that is not Linux, the script writes a message and trains on the tarball only. The variable `RULEAN_PGO_NO_INIT` skips the step.
+
+The Arena builds on Linux, so its entry gets the profile with `init`. The release binaries for macOS and Windows keep the profile of the tarball. The training of a Linux target takes about 3 minutes more, so the timeout of the job profile goes from 30 to 45 minutes.

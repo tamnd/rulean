@@ -18,7 +18,6 @@ use crate::env::ConstKind;
 use crate::level;
 use crate::source::Source;
 use crate::tc::Checker;
-use crate::vcheck::V_CHECK_BYTES;
 use crate::vvalue::{Slot, VArena, VClo, VEnv, VHead, VId, VNode, VSub};
 
 /// The log2 of the number of entries of the eval memo and the infer memo, at the start and at most. The memos start small, so a small export does not pay for large tables, and they grow when they fill (`v_grow`).
@@ -199,8 +198,10 @@ pub struct VState {
     pub(crate) work_start: u64,
     pub(crate) check_end: u64,
     pub(crate) work_end: u64,
-    /// The bound of the arena size now. It is `V_CHECK_BYTES`, and it is lower in the retry of `v_eq_core`.
+    /// The bound of the arena size now. It is `check_bytes`, and it is lower in the retry of `v_eq_core`.
     pub(crate) bytes_end: usize,
+    /// The bound of the arena size of the check: the live size at the start of the check and `V_CHECK_BYTES`.
+    pub(crate) check_bytes: usize,
     /// The log2 of the sizes of the eval and infer memos and of the equality cache.
     pub(crate) eval_bits: u32,
     pub(crate) eq_bits: u32,
@@ -429,6 +430,12 @@ fn mask_slot(e: ExprId) -> usize {
     fxhash::top(fxhash::mix_raw(0x62, e.0), MASK_BITS)
 }
 
+/// The key of `e` in the mask table. The key 0 marks a free entry. The handle type is `u64` with the `wide` feature, so the cast is not always a change.
+#[allow(clippy::unnecessary_cast)]
+fn mask_key(e: ExprId) -> u64 {
+    e.0 as u64 + 1
+}
+
 fn prune_slot(env: VEnv, n: u32, need: u64) -> usize {
     let h = fxhash::mix(fxhash::mix(hash::word64(0x65, need), n), env.0);
     fxhash::top(h, PRUNE_BITS)
@@ -458,7 +465,8 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
     /// True if the work count is over the bound now (`V_WORK`, or the bound of `v_try_struct`), or if the arena is over the lower bound of the retry of `v_eq_core`. Engine V then stops. The arena size is not checked here outside the retry, because `v_unfold` checks it.
     pub(crate) fn v_spent(&mut self) -> bool {
         if self.vs.stats.work() <= self.vs.work_end
-            && (self.vs.bytes_end == V_CHECK_BYTES || self.vs.a.live_bytes() <= self.vs.bytes_end)
+            && (self.vs.bytes_end == self.vs.check_bytes
+                || self.vs.a.live_bytes() <= self.vs.bytes_end)
         {
             return false;
         }
@@ -934,7 +942,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             return FULL;
         }
         let slot = mask_slot(e);
-        if self.vs.masks[slot][0] == u64::from(e.0) + 1 {
+        if self.vs.masks[slot][0] == mask_key(e) {
             return self.vs.masks[slot][1];
         }
         if depth >= MASK_DEPTH {
@@ -954,7 +962,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             Expr::Proj(p) => self.v_mask_at(p.expr, k),
             _ => low_bits(range),
         };
-        self.vs.masks[slot][0] = u64::from(e.0) + 1;
+        self.vs.masks[slot][0] = mask_key(e);
         self.vs.masks[slot][1] = m;
         m
     }

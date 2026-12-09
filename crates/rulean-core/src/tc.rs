@@ -389,6 +389,10 @@ pub struct Checker<S: Source<B> = NoSource, B: Base = NoBase> {
     pub vs: VState,
     /// `--engine V`: engine V tries each type check and value check of a declaration first (spec perf/19). The default is false.
     pub v_on: bool,
+    /// The session limit of engine V (`v_session_limit`, spec perf/19.37). `set_max_memory` and `set_workers` set it.
+    pub(crate) v_session: usize,
+    /// The number of checkers that share the budget. Each worker of the check stage counts.
+    pub(crate) workers: usize,
     /// The number of binders that `quote` of engine F has opened. Their free variables are not in the local context.
     pub(crate) f_under: u32,
     /// The read-backs of one top-level `quote`, at key (value, `base` and `k`). It is cleared at the start of each top-level `quote`, because a release of the arena between two calls can give an old value id to a new value.
@@ -560,6 +564,8 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             fi: FInfer::new(),
             vs: VState::new(),
             v_on: false,
+            v_session: crate::vcheck::V_SESSION_MAX,
+            workers: 1,
             f_under: 0,
             c_quote: Lossy::new(),
             q_depth: 0,
@@ -773,6 +779,13 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
     pub fn set_max_memory(&mut self, bytes: usize) {
         self.max_memory = bytes;
         self.st.set_max_bytes(bytes);
+        self.v_session = crate::vcheck::v_session_limit(bytes, self.workers);
+    }
+
+    /// Sets the number of checkers that share the budget of `--max-memory`: the number of workers of the check stage, or 1. The session limit of engine V is a part of the budget for each checker (spec perf/19.37).
+    pub fn set_workers(&mut self, n: usize) {
+        self.workers = if n == 0 { 1 } else { n };
+        self.v_session = crate::vcheck::v_session_limit(self.max_memory, self.workers);
     }
 
     /// The memory budget in bytes. `usize::MAX` is no budget.

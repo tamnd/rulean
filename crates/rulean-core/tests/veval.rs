@@ -215,3 +215,17 @@ fn projection_of_a_constructor_reduces() {
         n => panic!("not a stuck projection: {n:?}"),
     }
 }
+
+#[test]
+fn session_limit_is_a_part_of_the_budget() {
+    use rulean_core::vcheck::{V_SESSION_BYTES, V_SESSION_MAX, v_session_limit};
+    // No budget gives the largest limit.
+    assert_eq!(v_session_limit(usize::MAX, 1), V_SESSION_MAX);
+    // One eighth of the budget for each worker, from the smallest to the largest limit.
+    assert_eq!(v_session_limit(8 << 30, 1), 1 << 30);
+    assert_eq!(v_session_limit(64 << 30, 1), V_SESSION_MAX);
+    assert_eq!(v_session_limit(16 << 30, 4), V_SESSION_BYTES);
+    assert_eq!(v_session_limit(1 << 30, 1), V_SESSION_BYTES);
+    // Zero workers counts as one.
+    assert_eq!(v_session_limit(8 << 30, 0), 1 << 30);
+}

@@ -104,5 +104,5 @@ The perf set does not change. `magma-list-pair-n7`, `magma-list-pair-n21`, `magm
 
 The peak memory of one thread does not change on `init` (927 MiB before and after). On `std` it goes up by 11%, from 1169 MiB to 1299 MiB, because the rules and the values of their fires stay in the arena until the session resets. This is in the budget of `--max-memory`, because the arena of engine V counts in that budget (spec perf/19.10).
 
-Engine V declines more checks with the new limit: 26 in place of 19 on `init`, and 48 in place of 29 on `std`. Engine F checks these declarations, so the verdicts do not change, and the counts above include the work of engine F. A derivation uses the work count of its check, so a check with more derivations gets to its bound sooner. A work bound for the derivations that is apart from the bound of the check is the next step.
+Engine V declines more checks with the new limit: 26 in place of 19 on `init`, and 48 in place of 29 on `std`. Engine F checks these declarations, so the verdicts do not change, and the counts above include the work of engine F. The report gives no stop at the work bound of a check (`fuel_stops` is 0 with both limits), and fewer stops at the bound of `v_try_struct` (22 in place of 31 on `init`, 127 in place of 196 on `std`). So the new declines come from a different cause, and to find it is the next step.
 

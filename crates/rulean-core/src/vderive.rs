@@ -19,8 +19,8 @@ use crate::vvalue::{VClo, VEnv, VHead, VId, VNode, VSpine};
 
 /// The count of unfolds of a definition in `v_whnf` after which engine V derives a rule for it.
 const D_HOT: u32 = 32;
-/// The largest number of derived rules of one arena.
-const D_MAX_RULES: usize = 256;
+/// The largest number of derived rules of one arena. It is the number of entries of the table of the hot definitions, so a rule is never lost for lack of space in the table of the rules (spec perf/21.7).
+const D_MAX_RULES: usize = 1 << D_HOT_BITS;
 /// The work bound of one derivation.
 const D_BUDGET: u64 = 1 << 16;
 /// The largest arity of a definition with a derived rule.

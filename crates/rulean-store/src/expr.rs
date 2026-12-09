@@ -398,6 +398,52 @@ fn probe(
     (hit, found, pos)
 }
 
+/// `probe` for the node `App(f, a)` in the frozen table of a store with no base, for the parse (spec perf/05.10). The table has no epochs, so a slot is free if its value is `Raw::MAX`. A slot of the node has the code of `App` or of a block of `App`, and its pair of fields. The walk visits the same slots as `probe` and adds the same counts to `stats`.
+fn probe_app(
+    nodes: &Nodes,
+    f: ExprId,
+    a: ExprId,
+    h: u32,
+    stats: &mut ProbeStats,
+) -> (bool, Raw, usize) {
+    let mut pos = nodes.table.start(h);
+    let mut hit = false;
+    let mut found: Raw = 0;
+    let mut walking = true;
+    let mut slots: u64 = 0;
+    let mut compares: u64 = 0;
+    while walking {
+        slots += 1;
+        let (hh, v) = nodes.table.plain_slot(pos);
+        if v == Raw::MAX {
+            walking = false;
+        } else {
+            let c = low((v >> INDEX_BITS) & 0xf);
+            let same_hash = hh == h && (c == Kind::App as u32 || c >= APP_CODE);
+            let mut same = false;
+            if same_hash {
+                compares += 1;
+                let j = ExprId(v).index();
+                same = nodes.app[j] == (f, a);
+            }
+            if same {
+                hit = true;
+                found = v;
+                walking = false;
+            } else {
+                pos = nodes.table.next(pos);
+            }
+        }
+    }
+    stats.walks += 1;
+    stats.slots += slots;
+    stats.compares += compares;
+    if hit {
+        stats.hits += 1;
+    }
+    (hit, found, pos)
+}
+
 /// The number of index bits of `AppMemo`. The cache has 2^16 slots of 16 bytes with 32-bit ids (1 MiB), so it stays in the second level of the processor cache. On the Init export, engine R uses 186.7 G instructions with 2^12 slots, 184.6 G with 2^14 slots and 182.4 G with 2^16 slots.
 const APP_MEMO_BITS: u32 = 16;
 
@@ -839,18 +885,21 @@ impl<B: Base> Store<B> {
         };
         match r {
             Some(id) => id,
-            None => {
-                if !self.full {
-                    self.full_need = if self.use_scratch {
-                        self.scratch.growth(node.kind())
-                    } else {
-                        self.exprs.growth(node.kind())
-                    };
-                }
-                self.full = true;
-                ExprId::new(Tier::Frozen, node.kind(), 0)
-            }
+            None => self.mark_full(node.kind()),
         }
+    }
+
+    /// Marks the store full after a node of `kind` did not fit, and gives the handle of the first frozen node of the kind (see `grow_over_budget`).
+    fn mark_full(&mut self, kind: Kind) -> ExprId {
+        if !self.full {
+            self.full_need = if self.use_scratch {
+                self.scratch.growth(kind)
+            } else {
+                self.exprs.growth(kind)
+            };
+        }
+        self.full = true;
+        ExprId::new(Tier::Frozen, kind, 0)
     }
 
     /// The bound variable with de Bruijn index `i`.
@@ -910,6 +959,50 @@ impl<B: Base> Store<B> {
         let range = max32(sf.info & SATURATED, sa.info & SATURATED);
         let flags = ((sf.info | sa.info) >> 24) as u8;
         self.intern_expr(Expr::App(f, a), hash::finish(h), pack(range, flags))
+    }
+
+    /// `mk_app_once` for the parse (spec perf/05.10). The short path is for a store with no base, with new nodes in the frozen tier and frozen fields, when the next node does not make the frozen table grow or cross a load of 1/2, and the table is not dense. Then `fit_frozen_table` and `grow_over_budget` do nothing, so the short path does not call them, and the walk is `probe_app`. In each other case, this is `mk_app_once`. The two paths give the same handle and the same state of the store.
+    pub fn mk_app_parse(&mut self, f: ExprId, a: ExprId) -> ExprId {
+        let t = &self.exprs.table;
+        let n = t.len() + 1;
+        let short = !self.use_scratch
+            && !self.base.shared()
+            && !t.has_epochs()
+            && !t.grows_with(n)
+            && !t.crosses_half(n)
+            && !t.is_dense()
+            && f.tier() == Tier::Frozen
+            && a.tier() == Tier::Frozen;
+        if short {
+            let sf = self.exprs.side_id(f.0, 0);
+            let sa = self.exprs.side_id(a.0, 0);
+            let h = hash::finish(hash::mix(hash::mix(seed(Kind::App), sf.hash), sa.hash));
+            let range = max32(sf.info & SATURATED, sa.info & SATURATED);
+            let flags = ((sf.info | sa.info) >> 24) as u8;
+            self.interns += 1;
+            let (hit, found, pos) = probe_app(&self.exprs, f, a, h, &mut self.probes);
+            if hit {
+                ExprId(found)
+            } else {
+                let k = Kind::App as usize;
+                let c = self.exprs.sides[k].len();
+                if c >= max_index(Kind::App) {
+                    self.mark_full(Kind::App)
+                } else {
+                    // This is `push_node` for one kind and with no base: the same arrays get the same values.
+                    let id = ExprId::new(Tier::Frozen, Kind::App, c as Raw);
+                    self.exprs.app.push((f, a));
+                    self.exprs.sides[k].push(Side {
+                        hash: h,
+                        info: pack(range, flags),
+                    });
+                    self.exprs.table.put_plain(pos, h, id.0);
+                    id
+                }
+            }
+        } else {
+            self.mk_app_once(f, a)
+        }
     }
 
     /// Allocates the front cache of `mk_app` if it fits in the memory budget, and gives true if the cache is ready. The cache is only a speed-up, so with a small budget the store works without it.

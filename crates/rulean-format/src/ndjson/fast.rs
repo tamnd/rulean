@@ -29,6 +29,69 @@ pub(super) fn word(b: &[u8], i: usize) -> u64 {
         | (s[7] as u64) << 56
 }
 
+/// The 8 bytes of `lit` from `j`, as one little-endian word. The bytes after the end of `lit` are 0. With a constant `lit`, the word is a constant after inlining.
+#[inline(always)]
+fn lit_word(lit: &[u8], j: usize) -> u64 {
+    let mut w: u64 = 0;
+    let mut k = 0;
+    while k < 8 && j + k < lit.len() {
+        w |= (lit[j + k] as u64) << (8 * k);
+        k += 1;
+    }
+    w
+}
+
+/// The word with 0xFF in its low `n` bytes and 0 in the other bytes, for `n` from 1 to 8.
+#[inline(always)]
+fn low_bytes(n: usize) -> u64 {
+    if n >= 8 {
+        u64::MAX
+    } else {
+        (1u64 << (8 * n)) - 1
+    }
+}
+
+/// The low 64 bits of `a * b`. The product of two `u64` values fits in a `u128`, so the multiplication has no overflow check, and the cut gives the wrapping product without `wrapping_mul`, which is outside the modelled functions of spec 10.6.
+#[inline(always)]
+fn mul_low(a: u64, b: u64) -> u64 {
+    ((a as u128 * b as u128) & 0xFFFF_FFFF_FFFF_FFFF) as u64
+}
+
+/// The number at the start of the word `w`: its value and its count of digits. The count is 0 if `w` does not start with 1 to 7 ASCII digits and then a byte that is not a digit, or if the number has more than one digit and starts with 0. So a count that is not 0 gives the same number as `Cur::num_bytes`.
+#[inline(always)]
+fn word_num(w: u64) -> (u64, usize) {
+    // A byte of `odd` is 0 if the byte of `w` is an ASCII digit: its high half is 3 and its low half is at most 9. The sums stay in their bytes, so a byte does not change the next byte.
+    let odd = ((w & (0xF0 * ONES)) ^ (0x30 * ONES))
+        | (((w & (0x0F * ONES)) + 0x06 * ONES) & (0x10 * ONES));
+    // The high bit of a byte of `stops` is 1 if the byte of `w` is not a digit.
+    let stops = (odd | ((odd & (0x7F * ONES)) + 0x7F * ONES)) & (0x80 * ONES);
+    let mut v: u64 = 0;
+    let mut n: usize = 0;
+    if stops != 0 {
+        // The lowest high bit of `stops` is bit 8 * c + 7, where c is the count of the digits. `!stops + 1` has no overflow, because `stops` is not 0. Then `low - 1` has 0xFF in the c low bytes, and byte 7 of the product of its low bits with `ONES` is c.
+        let low = (stops & (!stops + 1)) >> 7;
+        let c = (mul_low((low - 1) & ONES, ONES) >> 56) as usize;
+        if c != 0 && !(c > 1 && w & 0xFF == b'0' as u64) {
+            // The digits go to the high bytes, with the first digit in byte 8 - c and the last digit in byte 7. The bytes after the number go out of the word.
+            let d = (w & (0x0F * ONES)) << (8 * (8 - c));
+            let d2 = (mul_low(d, 10) + (d >> 8)) & 0x00FF_00FF_00FF_00FF;
+            let d4 = (mul_low(d2, 100) + (d2 >> 16)) & 0x0000_FFFF_0000_FFFF;
+            v = (mul_low(d4, 10000) + (d4 >> 32)) & 0xFFFF_FFFF;
+            n = c;
+        }
+    }
+    (v, n)
+}
+
+/// The words of the fixed texts of the form of an `app` line (spec perf/05.10).
+const APP_HEAD: &[u8] = b"{\"app\":{\"arg\":";
+const APP_FN: &[u8] = b",\"fn\":";
+const APP_IE: &[u8] = b"},\"ie\":";
+const APP_END: &[u8] = b"}\n";
+
+/// The bytes that `fast_app` needs after the start of a line for its word path. The longest line of the form with numbers of 7 digits has 49 bytes and the newline, and the last word read starts at byte 48.
+const APP_ROOM: usize = 56;
+
 /// A position in one line. `ok` is false after the first byte that does not match a form.
 struct Cur {
     i: usize,
@@ -40,22 +103,25 @@ impl Cur {
         Cur { i, ok: true }
     }
 
-    /// Reads the fixed text `lit`.
-    #[inline]
+    /// Reads the fixed text `lit`. The function is always inlined, so the words of `lit` are constants at each call (spec perf/05.10).
+    #[inline(always)]
     fn lit(&mut self, b: &[u8], lit: &[u8]) {
         if self.ok {
             let i = self.i;
             let n = lit.len();
             let mut eq = i <= b.len() && n <= b.len() - i;
             let mut j = 0;
-            // The text is a constant at each call, so after inlining the words of `lit` are constants too, and a long text is one compare for each 8 bytes.
-            while eq && j + 8 <= n {
-                eq = word(b, i + j) == word(lit, j);
-                j += 8;
-            }
-            while eq && j < n {
-                eq = b[i + j] == lit[j];
-                j += 1;
+            if eq && n + 8 <= b.len() - i {
+                // The line has a full word at each 8 bytes of the text and after it, so the last part of the text is one compare of the low bytes of a word. The text is a constant at each call, so after inlining the words of `lit` and the masks are constants too.
+                while eq && j < n {
+                    eq = (word(b, i + j) ^ lit_word(lit, j)) & low_bytes(n - j) == 0;
+                    j += 8;
+                }
+            } else {
+                while eq && j < n {
+                    eq = b[i + j] == lit[j];
+                    j += 1;
+                }
             }
             if eq {
                 self.i = i + n;
@@ -65,51 +131,23 @@ impl Cur {
         }
     }
 
-    /// Reads a number with 1 to 19 ASCII digits and no leading zero. A number with at most 7 digits and 8 bytes of the line from its start goes to `num_word`. Another number goes to the loop of `num_bytes`.
+    /// Reads a number with 1 to 19 ASCII digits and no leading zero. A number with at most 7 digits and 8 bytes of the line from its start is read from one word (`word_num`). Another number goes to the loop of `num_bytes`.
     #[inline]
     fn num(&mut self, b: &[u8]) -> u64 {
         let mut v: u64 = 0;
         if self.ok {
             let start = self.i;
+            let mut n = 0;
             if b.len() - start >= 8 {
-                let w = word(b, start);
-                // A byte of `odd` is 0 if the byte of `w` is an ASCII digit: its high half is 3 and its low half is at most 9. The sums stay in their bytes, so a byte does not change the next byte.
-                let odd = ((w & (0xF0 * ONES)) ^ (0x30 * ONES))
-                    | (((w & (0x0F * ONES)) + 0x06 * ONES) & (0x10 * ONES));
-                // The high bit of a byte of `stops` is 1 if the byte of `w` is not a digit.
-                let stops = (odd | ((odd & (0x7F * ONES)) + 0x7F * ONES)) & (0x80 * ONES);
-                if stops != 0 {
-                    v = self.num_word(b, start, w, stops);
-                } else {
-                    v = self.num_bytes(b);
-                }
+                let (wv, wn) = word_num(word(b, start));
+                v = wv;
+                n = wn;
+            }
+            if n != 0 {
+                self.i = start + n;
             } else {
                 v = self.num_bytes(b);
             }
-        }
-        v
-    }
-
-    /// Reads a number of at most 7 digits from the word `w` of the line at `start`. The high bit of a byte of `stops` is 1 if the byte of `w` is not a digit, and `stops` is not 0. The digits are combined two, four and then eight at a time, and each product stays below 2^64, so no step has an overflow.
-    fn num_word(&mut self, b: &[u8], start: usize, w: u64, stops: u64) -> u64 {
-        // The lowest high bit of `stops` is bit 8 * n + 7, where n is the count of the digits. `!stops + 1` has no overflow, because `stops` is not 0.
-        let low = (stops & (!stops + 1)) >> 7;
-        let n4 = (low >= 1 << 32) as u32;
-        let t4 = low >> (32 * n4);
-        let n2 = (t4 >= 1 << 16) as u32;
-        let t2 = t4 >> (16 * n2);
-        let n1 = (t2 >= 1 << 8) as u32;
-        let n = (4 * n4 + 2 * n2 + n1) as usize;
-        let mut v: u64 = 0;
-        if n == 0 || (n > 1 && b[start] == b'0') {
-            self.ok = false;
-        } else {
-            // The digits go to the high bytes, with the first digit in byte 8 - n and the last digit in byte 7. The bytes after the number go out of the word.
-            let d = (w & (0x0F * ONES)) << (8 * (8 - n));
-            let d2 = (d * 10 + (d >> 8)) & 0x00FF_00FF_00FF_00FF;
-            let d4 = (d2 * 100 + (d2 >> 16)) & 0x0000_FFFF_0000_FFFF;
-            v = (d4 * 10000 + (d4 >> 32)) & 0xFFFF_FFFF;
-            self.i = start + n;
         }
         v
     }
@@ -192,6 +230,38 @@ impl Cur {
     fn end(&self, b: &[u8]) -> bool {
         self.ok && (self.i == b.len() || b[self.i] == b'\n')
     }
+}
+
+/// Reads an `app` line with numbers of at most 7 digits and a newline, one word at a time (spec perf/05.10). The result is (read, X, F, K, end), where `end` is the position of the newline. `read` is false if the line is not in this form or if `b` has less than `APP_ROOM` bytes, and then the other values are 0. Each word read is in `b`: the numbers have at most 7 digits, so the last word starts at byte 48 at most.
+fn app_words(b: &[u8]) -> (bool, u64, u64, u64, usize) {
+    let mut read = false;
+    let mut x = 0;
+    let mut f = 0;
+    let mut k = 0;
+    let mut end = 0;
+    if b.len() >= APP_ROOM
+        && word(b, 0) == lit_word(APP_HEAD, 0)
+        && (word(b, 8) ^ lit_word(APP_HEAD, 8)) & low_bytes(6) == 0
+    {
+        let (vx, nx) = word_num(word(b, 14));
+        let i = 14 + nx;
+        if nx != 0 && (word(b, i) ^ lit_word(APP_FN, 0)) & low_bytes(6) == 0 {
+            let (vf, nf) = word_num(word(b, i + 6));
+            let j = i + 6 + nf;
+            if nf != 0 && (word(b, j) ^ lit_word(APP_IE, 0)) & low_bytes(7) == 0 {
+                let (vk, nk) = word_num(word(b, j + 7));
+                let e = j + 7 + nk;
+                if nk != 0 && (word(b, e) ^ lit_word(APP_END, 0)) & low_bytes(2) == 0 {
+                    read = true;
+                    x = vx;
+                    f = vf;
+                    k = vk;
+                    end = e + 1;
+                }
+            }
+        }
+    }
+    (read, x, f, k, end)
 }
 
 fn is_digit(c: u8) -> bool {
@@ -286,8 +356,25 @@ impl Parser {
 
     // Expressions.
 
-    /// `{"app":{"arg":X,"fn":F},"ie":K}`
+    /// `{"app":{"arg":X,"fn":F},"ie":K}`. Most lines of an export have this form, so a line with a newline and `APP_ROOM` bytes goes first to `app_words`. If `app_words` does not read the line, `fast_app_cur` reads it. The two give the same numbers on a line that both read, so the result does not change.
     fn fast_app(&mut self, store: &mut Store, b: &[u8]) -> bool {
+        let (read, x, f, k, end) = app_words(b);
+        if read {
+            let fv = self.exprs.get(f);
+            let xv = self.exprs.get(x);
+            let go = fv != UNDEF && xv != UNDEF && self.fast_free(Record::Expr, k);
+            if go {
+                let id = store.mk_app_parse(ExprId(fv), ExprId(xv));
+                self.fast_set(Record::Expr, k, id.0, end);
+            }
+            go
+        } else {
+            self.fast_app_cur(store, b)
+        }
+    }
+
+    /// `fast_app` with the cursor of the general forms.
+    fn fast_app_cur(&mut self, store: &mut Store, b: &[u8]) -> bool {
         let mut c = Cur::new(0);
         c.lit(b, b"{\"app\":{\"arg\":");
         let x = c.num(b);
@@ -300,7 +387,7 @@ impl Parser {
         let xx = self.fast_expr_ref(&mut c, x);
         let go = c.end(b) && self.fast_free(Record::Expr, k);
         if go {
-            let id = store.mk_app_once(fx, xx);
+            let id = store.mk_app_parse(fx, xx);
             self.fast_set(Record::Expr, k, id.0, c.i);
         }
         go
@@ -652,6 +739,7 @@ impl Parser {
 mod tests {
     use super::*;
     use alloc::format;
+    use alloc::string::String;
     use alloc::vec;
     use alloc::vec::Vec;
 
@@ -662,6 +750,75 @@ mod tests {
         let mut b = Cur::new(0);
         let vb = b.num_bytes(line);
         ((va, a.i, a.ok), (vb, b.i, b.ok))
+    }
+
+    /// Reads an `app` line with the cursor, as `fast_app_cur` does, and gives (read, X, F, K, end).
+    fn app_cur(b: &[u8]) -> (bool, u64, u64, u64, usize) {
+        let mut c = Cur::new(0);
+        c.lit(b, APP_HEAD);
+        let x = c.num(b);
+        c.lit(b, APP_FN);
+        let f = c.num(b);
+        c.lit(b, APP_IE);
+        let k = c.num(b);
+        c.lit(b, b"}");
+        let ok = c.end(b);
+        (ok, x, f, k, c.i)
+    }
+
+    #[test]
+    fn the_app_words_and_the_cursor_agree() {
+        let nums = [
+            "0", "7", "10", "01", "00", "1234567", "12345678", "9999999", "x",
+        ];
+        let mut lines: Vec<Vec<u8>> = Vec::new();
+        for x in nums {
+            for f in nums {
+                for k in nums {
+                    lines.push(
+                        format!("{{\"app\":{{\"arg\":{x},\"fn\":{f}}},\"ie\":{k}}}").into_bytes(),
+                    );
+                }
+            }
+        }
+        let mut n = 0;
+        let mut seen = 0;
+        while n < lines.len() {
+            // The line with a newline and the next line, with each byte changed to a byte of the form or to a digit.
+            let mut base = lines[n].clone();
+            base.extend_from_slice(b"\n{\"app\":{\"arg\":1,\"fn\":2},\"ie\":3}\n");
+            let mut variants: Vec<Vec<u8>> = vec![base.clone(), lines[n].clone()];
+            let mut i = 0;
+            while i < lines[n].len() + 1 {
+                for c in *b"1}\"\n " {
+                    let mut v = base.clone();
+                    v[i] = c;
+                    variants.push(v);
+                }
+                i += 1;
+            }
+            for v in variants {
+                let w = app_words(&v);
+                let c = app_cur(&v);
+                if w.0 {
+                    seen += 1;
+                    assert_eq!(w, c, "line {:?}", String::from_utf8_lossy(&v));
+                } else if v.len() >= APP_ROOM
+                    && c.0
+                    && c.1 < 10_000_000
+                    && c.2 < 10_000_000
+                    && c.3 < 10_000_000
+                    && c.4 < v.len()
+                {
+                    panic!(
+                        "the word path did not read {:?}",
+                        String::from_utf8_lossy(&v)
+                    );
+                }
+            }
+            n += 1;
+        }
+        assert!(seen > 1000);
     }
 
     #[test]

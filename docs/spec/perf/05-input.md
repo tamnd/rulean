@@ -148,3 +148,26 @@ We measured the changes in two steps on server3 (`instructions:u`, all threads).
 Step 1 made 13 small files of the perf set slower, for example `shift-cascade` (+7.55%), because `Cur::lit` was not inlined and it made the words of each text one byte at a time. Step 2 makes each file of the perf set faster, so only step 2 is merged. After step 2, `mk_app_parse` uses 188 instructions for each `app` line, and the verdicts do not change.
 
 The next costs of the parse of Init are `word_num` (about 0.86 G, about 50 instructions for each number), the rest of `mk_app_parse` (about 0.98 G) and the general path of the declarations (about 0.56 G).
+
+## 05.11 The loop of the lines and the binder intern
+
+After 05.10, two more costs of the parse were general code on the path of the usual line:
+
+- `Stream::block` made the result of each line (`Result<Option<Decl>, Error>`) and gave it to `Stream::take`. On Init the loop and `take` used about 0.55 G, about 85 instructions for each line, but nearly each line gives `Ok(None)`, and `take` does nothing with it.
+- A `lam` or `forallE` line used `mk_lam` or `mk_pi`, so its intern went through `intern_expr`, the general `probe` and `push_node`. On Init this was about 290 instructions for each of the 834,000 binder lines.
+
+The parse now has these changes:
+
+1. `Parser::line_at` is two parts. `line_start` counts the line and gives it to the fast path. `line_end` does the rest. `Stream::block` calls `line_start`, and if the fast path read the line, the store is not full and the line has no fault, the next line starts after `fast_end`. This is the case where `line_at` gives `Ok(None)`. In each other case `block` calls `line_end` and `take` as before, so the result does not change.
+2. `Store::mk_binder_parse` is `mk_lam` or `mk_pi` with the short path of `mk_app_parse`. The state test of the two short paths is one function, `parse_short`. The walk (`probe_binder`) reads the plain slots of the table, and a node of the kind has no blocks, so a slot of the node has the code of the kind. The new node goes into the arrays and into the table directly. The hash and the side record are the same as in `binder_side`.
+
+The measures are on server3 (`instructions:u`, all threads). These checks do not write a report, so they are lower than the checks of 05.10, which wrote one.
+
+| Run | Before | Change 1 | Changes 1 and 2 |
+|---|---|---|---|
+| Init, parse only | 7.01 G | 6.72 G | 6.59 G (-6.1%) |
+| Std, parse only | 11.91 G | 11.43 G | 11.16 G (-6.3%) |
+| Init, check | 42.55 G | 42.25 G (-0.70%) | 42.10 G (-1.07%) |
+| Std, check | 75.30 G | 74.82 G (-0.64%) | 74.49 G (-1.07%) |
+
+Each change alone is less than 1% of the check. They are one step, because both remove the general code from the path of the usual line of 05.10, and the step together gives 1.07% on Init and on Std. The perf set goes from 51.15 G to 51.07 G (-0.15%), no file of the perf set is slower by more than 0.2%, and the verdicts do not change.

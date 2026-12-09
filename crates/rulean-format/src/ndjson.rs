@@ -248,9 +248,31 @@ impl Parser {
 
     /// Reads the line at the start of `b`, which must have a newline. The line ends at the first newline of `b`. The result is the result of `line` and the end of the line. The fast path finds the end of a line when it reads the line, so a line that it reads is not searched for its newline.
     pub fn line_at(&mut self, store: &mut Store, b: &[u8]) -> (Result<Option<Decl>, Error>, usize) {
+        let fast = self.line_start(store, b);
+        self.line_end(store, b, fast)
+    }
+
+    /// The first part of `line_at`: it counts the line and gives the line to the fast path. The result is true if the fast path read the line. Then the line ends at `fast_end`.
+    #[inline(always)]
+    fn line_start(&mut self, store: &mut Store, b: &[u8]) -> bool {
         self.line += 1;
         self.scan.fault = None;
-        let fast = self.fast && self.line != 1 && self.fast_line(store, b);
+        self.fast && self.line != 1 && self.fast_line(store, b)
+    }
+
+    /// True if a line that the fast path read gives `Ok(None)` in `result`: the store is not full and the line has no fault. Then `line_end` and `Stream::take` do nothing more (spec perf/05.11).
+    #[inline(always)]
+    fn fast_done(&self, store: &Store) -> bool {
+        !store.is_full() && matches!(self.scan.fault, None)
+    }
+
+    /// The second part of `line_at`, after `line_start` gave `fast`.
+    fn line_end(
+        &mut self,
+        store: &mut Store,
+        b: &[u8],
+        fast: bool,
+    ) -> (Result<Option<Decl>, Error>, usize) {
         let end = if fast { self.fast_end } else { newline(b) };
         let d = if fast {
             None
@@ -1230,9 +1252,15 @@ impl Stream {
     pub fn block(&mut self, store: &mut Store, b: &[u8]) {
         let mut pos = 0;
         while !self.failed && pos < b.len() {
-            let (r, end) = self.p.line_at(store, &b[pos..]);
-            self.take(store, r);
-            pos = pos + end + 1;
+            // This is `line_at` and `take`. A line that the fast path read with no error gives `Ok(None)`, and `take` does nothing with it, so the loop does not make the result.
+            let fast = self.p.line_start(store, &b[pos..]);
+            if fast && self.p.fast_done(store) {
+                pos = pos + self.p.fast_end + 1;
+            } else {
+                let (r, end) = self.p.line_end(store, &b[pos..], fast);
+                self.take(store, r);
+                pos = pos + end + 1;
+            }
         }
     }
 

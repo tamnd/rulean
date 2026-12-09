@@ -420,7 +420,7 @@ impl Parser {
         c.lit(b, b"}");
         let go = c.end(b) && self.fast_free(Record::Expr, k);
         if go {
-            let id = store.mk_pi(n, info, ty, body);
+            let id = store.mk_binder_parse(false, n, info, ty, body);
             self.fast_set(Record::Expr, k, id.0, c.i);
         }
         go
@@ -518,7 +518,7 @@ impl Parser {
         c.lit(b, b"}");
         let go = c.end(b);
         if go {
-            let id = store.mk_lam(n, info, ty, body);
+            let id = store.mk_binder_parse(true, n, info, ty, body);
             self.fast_set(Record::Expr, k, id.0, c.i);
         }
         go

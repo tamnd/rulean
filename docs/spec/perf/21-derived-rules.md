@@ -24,7 +24,7 @@ The result is a tree. Each inner node tests the constructor of one slot, and eac
 | Limit | Value | Reason |
 |---|---|---|
 | `D_HOT` | 32 | a definition with fewer unfolds does not pay for its derivation |
-| `D_MAX_RULES` | 256 | the rules of one arena |
+| `D_MAX_RULES` | 4096 | the rules of one arena, one for each entry of the table of the hot definitions (21.7) |
 | `D_BUDGET` | 2^16 | the work count of one derivation |
 | `D_MAX_ARITY` | 16 | the arguments of a rule |
 | `D_MAX_SPLITS` | 3 | the depth of the tree |
@@ -84,3 +84,25 @@ The magma tests do not get faster with the rules alone. Engine V declines their 
 A variant gives no bound to the compare when no side can unfold. With this variant, `magma-list-deep-n36` goes from 27.37 G to 7.97 G, and engine V accepts it. But `magma-list-pair-n21` goes from 10.06 G to 27.77 G. Engine V then computes the closed `decide` of the test itself, at about 136 k instructions for each case, against about 50 k for engine G. It runs out of fuel and declines, and engine G then does the full computation again. The perf set is about the same with the variant, so the variant is not merged.
 
 The variant waits for a lower cost of each eval of engine V (design 1 of spec perf/19.16.5). When an eval of engine V costs less than a step of engine G, engine V can do the closed computations, and the variant gives the gain on `magma-list-deep-n36` with no loss on `magma-list-pair-n21`.
+
+## 21.7 The number of rules
+
+The first limit of the rules of one arena was 256. The counts of the report show that this limit stops the rules on the large inputs. On `init`, engine V derives 512 rules in 2 arenas, and on `std` it derives 1024 rules in 4 arenas. So each arena gets to the limit, and each hot definition after the limit has no rule for the remainder of the arena.
+
+The limit also makes the measures of a change unstable. When the arena of a check resets at a different declaration, a different set of 256 definitions gets the rules. A change that makes fewer values can thus change the cost of `std` by 0.4% with no change in the rules themselves. A test of a change to the derivation showed this: two builds that derive the same rules with the same depths gave 83.88 G and 84.24 G on `std`.
+
+The new limit is 4096. It is the number of entries of the table of the hot definitions (`D_HOT_BITS` is 12), and a definition must have an entry in that table before it gets a rule. So the table of the rules is never full before the table of the hot definitions.
+
+| Input | Before | After | Change |
+|---|---|---|---|
+| `init` | 46.36 G | 45.51 G | 1.8% less |
+| `std` | 83.81 G | 82.18 G | 1.9% less |
+
+The table gives the instructions of one thread on server3 against main at #359. The counts are the same from run to run. On `init`, engine V now derives 1112 rules, and they fire 262600 times in place of 187661. On `std`, it derives 3057 rules, and they fire 557376 times in place of 442788. The evals go down by 7% on `init` and by 8% on `std`.
+
+The perf set does not change. `magma-list-pair-n7`, `magma-list-pair-n21`, `magma-list-deep-n36`, `grind-field-kernel-cancel` and `gf3-matrix-product` change by less than 0.01%. The count of `short-circuit-and-bad` changes by 0.4 M from run to run with the same build, and the two builds give the same spread. No exit code changes.
+
+The peak memory of one thread does not change on `init` (927 MiB before and after). On `std` it goes up by 11%, from 1169 MiB to 1299 MiB, because the rules and the values of their fires stay in the arena until the session resets. This is in the budget of `--max-memory`, because the arena of engine V counts in that budget (spec perf/19.10).
+
+Engine V declines more checks with the new limit: 26 in place of 19 on `init`, and 48 in place of 29 on `std`. Engine F checks these declarations, so the verdicts do not change, and the counts above include the work of engine F. The report gives no stop at the work bound of a check (`fuel_stops` is 0 with both limits), and fewer stops at the bound of `v_try_struct` (22 in place of 31 on `init`, 127 in place of 196 on `std`). So the new declines come from a different cause, and to find it is the next step.
+

@@ -114,3 +114,37 @@ The tests of `rulean-format` compare the block parse with `parse_export` on each
 | Perf set, check | 106.85 G | 107.33 G |
 
 The perf set has small files, so the parse is a small part of it, and the change of 0.48 G is in the noise of `gf3-matrix-product` (+0.42 G). The verdicts do not change.
+
+## 05.10 The app line and its intern
+
+After 05.9 and the changes of spec 19, the parse of Init (`rulean check --threads 1 --parse-only`) used 8.74 G instructions, and the parse of Std used 14.61 G. A callgrind profile of the main thread on Init gave these costs:
+
+| Part | Instructions |
+|---|---|
+| `Cur::num`, about 20 M calls | 1.64 G |
+| `fast_line` without its calls | 1.04 G |
+| `mk_app_once`, 5.23 M calls (368 for each call) | 1.92 G |
+| The general path of the declarations | 0.56 G |
+| The byte loops at the end of the fixed texts | 0.25 G |
+
+Of the 1.92 G of `mk_app_once`, the walk was 0.73 G, the general table code was 0.35 G, `push_node` was 0.6 G and `Table::put` was 0.26 G. So most of the cost of the parse was in code that is general for each kind of node and each state of the store, but most lines are `app` lines on a store with no base and with no epochs.
+
+The parse now has these changes:
+
+1. `app_words` reads an `app` line with words of 8 bytes only. It compares the fixed texts `{"app":{"arg":`, `,"fn":`, `},"ie":` and `}` and the newline as masked words, and it reads each of the three numbers from one word with `word_num`. `word_num` finds the bytes that are not digits with masks, gets the count of the digits from one product, and combines the digits two, four and then eight at a time. Each product is a `u128` product that is cut to 64 bits, so the overflow checks of the release build do not stop it. A line with a number of more than 7 digits, a number with a leading zero, or less than 56 bytes after its start goes to the cursor path, which is not changed. A unit test makes 9^3 lines from numbers such as `0`, `01`, `1234567`, `12345678` and `x`, also with one changed byte, and it compares the two paths on each line.
+2. `Cur::num` uses `word_num` when the line has 8 bytes from the start of the number. `Cur::lit` compares masked words when the line has 8 bytes after the text, and it is always inlined, so the words of each text are constants.
+3. `Store::mk_app_parse` is `mk_app_once` with a short path. The short path is for a store with no base and with new nodes in the frozen tier, when the two fields are frozen, the table has no epochs, the next node does not make the table grow or cross a load of 1/2, and the table is not dense. In this state `fit_frozen_table` and `grow_over_budget` do nothing, so the short path does not call them. The walk (`probe_app`) reads only the hash and the value of a slot, and a slot with the value `Raw::MAX` is free. The new node goes into the arrays and into the table with `Table::put_plain`, without the general `push_node` and `Table::put`. The walk visits the same slots and adds the same counts to the probe statistics, so the handles, the store and the report do not change.
+
+We measured the changes in two steps on server3 (`instructions:u`, all threads). Step 1 is changes 1 and 3 with the old `Cur::lit` and the general `push_node`. Step 2 adds the inlined `Cur::lit` and the direct insert.
+
+| Run | Before | Step 1 | Step 2 |
+|---|---|---|---|
+| Init, parse only | 8.74 G | 8.03 G | 7.01 G (-19.8%) |
+| Std, parse only | 14.61 G | 13.81 G | 11.91 G (-18.5%) |
+| Init, check | 47.04 G | 46.16 G | 45.14 G (-4.05%) |
+| Std, check | 82.83 G | 81.76 G | 79.86 G (-3.59%) |
+| Perf set, check | 51.39 G | 51.36 G | 51.15 G (-0.46%) |
+
+Step 1 made 13 small files of the perf set slower, for example `shift-cascade` (+7.55%), because `Cur::lit` was not inlined and it made the words of each text one byte at a time. Step 2 makes each file of the perf set faster, so only step 2 is merged. After step 2, `mk_app_parse` uses 188 instructions for each `app` line, and the verdicts do not change.
+
+The next costs of the parse of Init are `word_num` (about 0.86 G, about 50 instructions for each number), the rest of `mk_app_parse` (about 0.98 G) and the general path of the declarations (about 0.56 G).

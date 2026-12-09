@@ -238,6 +238,25 @@ impl Table {
         }
     }
 
+    /// True if the table has epochs.
+    pub fn has_epochs(&self) -> bool {
+        self.use_epochs
+    }
+
+    /// The hash and the value of the slot at `pos` in a table without epochs. The value of a free slot is `Raw::MAX`. The caller makes sure that the table has no epochs.
+    #[inline(always)]
+    pub fn plain_slot(&self, pos: usize) -> (u32, Raw) {
+        let s = self.slots[pos];
+        (s.hash, s.value)
+    }
+
+    /// `put` for a table without epochs, when the caller knows that the new count does not make the table grow (spec perf/05.10). So it does not look at the epochs and the limit.
+    #[inline(always)]
+    pub fn put_plain(&mut self, pos: usize, hash: u32, value: Raw) {
+        self.slots[pos] = Slot { hash, value };
+        self.count += 1;
+    }
+
     /// Puts `value` with `hash` in the free slot at `pos`, which is the slot where a walk for `hash` stopped. The table can grow, so the position is not valid after the call.
     pub fn put(&mut self, pos: usize, hash: u32, value: Raw) {
         if self.use_epochs {

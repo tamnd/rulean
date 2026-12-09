@@ -934,7 +934,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             return FULL;
         }
         let slot = mask_slot(e);
-        if self.vs.masks[slot][0] == e.0 as u64 + 1 {
+        if self.vs.masks[slot][0] == u64::from(e.0) + 1 {
             return self.vs.masks[slot][1];
         }
         if depth >= MASK_DEPTH {
@@ -954,7 +954,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
             Expr::Proj(p) => self.v_mask_at(p.expr, k),
             _ => low_bits(range),
         };
-        self.vs.masks[slot][0] = e.0 as u64 + 1;
+        self.vs.masks[slot][0] = u64::from(e.0) + 1;
         self.vs.masks[slot][1] = m;
         m
     }

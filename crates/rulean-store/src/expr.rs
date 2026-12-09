@@ -398,6 +398,57 @@ fn probe(
     (hit, found, pos)
 }
 
+/// `probe` for the binder node `b` of the kind `kind` (`Lam` or `Pi`) in the frozen table of a store with no base, for the parse (spec perf/05.11). The table has no epochs, so a slot is free if its value is `Raw::MAX`. A node of these kinds has no blocks, so a slot of the node has the code of `kind`. The walk visits the same slots as `probe` and adds the same counts to `stats`.
+fn probe_binder(
+    nodes: &Nodes,
+    kind: Kind,
+    b: Binder,
+    h: u32,
+    stats: &mut ProbeStats,
+) -> (bool, Raw, usize) {
+    let mut pos = nodes.table.start(h);
+    let mut hit = false;
+    let mut found: Raw = 0;
+    let mut walking = true;
+    let mut slots: u64 = 0;
+    let mut compares: u64 = 0;
+    let lam = matches!(kind, Kind::Lam);
+    while walking {
+        slots += 1;
+        let (hh, v) = nodes.table.plain_slot(pos);
+        if v == Raw::MAX {
+            walking = false;
+        } else {
+            let c = low((v >> INDEX_BITS) & 0xf);
+            let same_hash = hh == h && c == kind as u32;
+            let mut same = false;
+            if same_hash {
+                compares += 1;
+                let j = ExprId(v).index();
+                same = if lam {
+                    nodes.lam[j] == b
+                } else {
+                    nodes.pi[j] == b
+                };
+            }
+            if same {
+                hit = true;
+                found = v;
+                walking = false;
+            } else {
+                pos = nodes.table.next(pos);
+            }
+        }
+    }
+    stats.walks += 1;
+    stats.slots += slots;
+    stats.compares += compares;
+    if hit {
+        stats.hits += 1;
+    }
+    (hit, found, pos)
+}
+
 /// `probe` for the node `App(f, a)` in the frozen table of a store with no base, for the parse (spec perf/05.10). The table has no epochs, so a slot is free if its value is `Raw::MAX`. A slot of the node has the code of `App` or of a block of `App`, and its pair of fields. The walk visits the same slots as `probe` and adds the same counts to `stats`.
 fn probe_app(
     nodes: &Nodes,
@@ -961,18 +1012,22 @@ impl<B: Base> Store<B> {
         self.intern_expr(Expr::App(f, a), hash::finish(h), pack(range, flags))
     }
 
-    /// `mk_app_once` for the parse (spec perf/05.10). The short path is for a store with no base, with new nodes in the frozen tier and frozen fields, when the next node does not make the frozen table grow or cross a load of 1/2, and the table is not dense. Then `fit_frozen_table` and `grow_over_budget` do nothing, so the short path does not call them, and the walk is `probe_app`. In each other case, this is `mk_app_once`. The two paths give the same handle and the same state of the store.
-    pub fn mk_app_parse(&mut self, f: ExprId, a: ExprId) -> ExprId {
+    /// True if the store is in the state of the short paths of the parse (spec perf/05.10): no base, new nodes in the frozen tier, a table with no epochs, and a next node that does not make the table grow or cross a load of 1/2 in a table that is not dense. In this state `fit_frozen_table` and `grow_over_budget` do nothing.
+    #[inline(always)]
+    fn parse_short(&self) -> bool {
         let t = &self.exprs.table;
         let n = t.len() + 1;
-        let short = !self.use_scratch
+        !self.use_scratch
             && !self.base.shared()
             && !t.has_epochs()
             && !t.grows_with(n)
             && !t.crosses_half(n)
             && !t.is_dense()
-            && f.tier() == Tier::Frozen
-            && a.tier() == Tier::Frozen;
+    }
+
+    /// `mk_app_once` for the parse (spec perf/05.10). The short path is for a store with no base, with new nodes in the frozen tier and frozen fields, when the next node does not make the frozen table grow or cross a load of 1/2, and the table is not dense. Then `fit_frozen_table` and `grow_over_budget` do nothing, so the short path does not call them, and the walk is `probe_app`. In each other case, this is `mk_app_once`. The two paths give the same handle and the same state of the store.
+    pub fn mk_app_parse(&mut self, f: ExprId, a: ExprId) -> ExprId {
+        let short = self.parse_short() && f.tier() == Tier::Frozen && a.tier() == Tier::Frozen;
         if short {
             let sf = self.exprs.side_id(f.0, 0);
             let sa = self.exprs.side_id(a.0, 0);
@@ -1059,6 +1114,62 @@ impl<B: Base> Store<B> {
         };
         let (h, i) = self.binder_side(Kind::Pi, b);
         self.intern_expr(Expr::Pi(b), h, i)
+    }
+
+    /// `mk_lam` (if `lam`) or `mk_pi` for the parse (spec perf/05.11). In the state of `parse_short` and with frozen fields, the walk is `probe_binder` and the new node goes into the arrays and into the table directly, as in `mk_app_parse`. In each other case, this is `mk_lam` or `mk_pi`. The two paths give the same handle and the same state of the store.
+    pub fn mk_binder_parse(
+        &mut self,
+        lam: bool,
+        name: NameId,
+        info: BinderInfo,
+        dom: ExprId,
+        body: ExprId,
+    ) -> ExprId {
+        let short = self.parse_short() && dom.tier() == Tier::Frozen && body.tier() == Tier::Frozen;
+        if short {
+            let kind = if lam { Kind::Lam } else { Kind::Pi };
+            let b = Binder {
+                name,
+                info,
+                dom,
+                body,
+            };
+            let sd = self.exprs.side_id(dom.0, 0);
+            let sb = self.exprs.side_id(body.0, 0);
+            // The same hash and the same side record as `binder_side`.
+            let h = hash::finish(hash::mix(hash::mix(seed(kind), sd.hash), sb.hash));
+            let range = max32(sd.info & SATURATED, range_under(sb.info & SATURATED));
+            let flags = ((sd.info | sb.info) >> 24) as u8 | Flags::HAS_BINDER;
+            self.interns += 1;
+            let (hit, found, pos) = probe_binder(&self.exprs, kind, b, h, &mut self.probes);
+            if hit {
+                ExprId(found)
+            } else {
+                let k = kind as usize;
+                let c = self.exprs.sides[k].len();
+                if c >= max_index(kind) {
+                    self.mark_full(kind)
+                } else {
+                    // This is `push_node` for one kind and with no base.
+                    let id = ExprId::new(Tier::Frozen, kind, c as Raw);
+                    if lam {
+                        self.exprs.lam.push(b);
+                    } else {
+                        self.exprs.pi.push(b);
+                    }
+                    self.exprs.sides[k].push(Side {
+                        hash: h,
+                        info: pack(range, flags),
+                    });
+                    self.exprs.table.put_plain(pos, h, id.0);
+                    id
+                }
+            }
+        } else if lam {
+            self.mk_lam(name, info, dom, body)
+        } else {
+            self.mk_pi(name, info, dom, body)
+        }
     }
 
     /// `let name : ty := value; body`.

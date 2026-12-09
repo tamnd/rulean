@@ -433,6 +433,7 @@ pub(crate) fn check_export(
     rep.profile = Some(prof.id());
     rep.declarations = export.decls.len();
     let mut c = Checker::new(store);
+    c.set_workers(o.threads);
     c.set_max_memory(o.memory_budget());
     // The declarations of the export stay in memory during the check, so they count in the budget (spec 05.11.1).
     c.mem_others = export.decls.capacity() * core::mem::size_of::<Decl>();

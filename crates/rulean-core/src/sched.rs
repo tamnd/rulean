@@ -359,6 +359,7 @@ impl<B: Base> Checker<NoSource, B> {
         c.nat_max = main.nat_max;
         c.max_heartbeat = main.max_heartbeat;
         c.max_rec_depth = main.max_rec_depth;
+        c.workers = main.workers;
         c.set_max_memory(main.max_memory);
         c.sess = main.sess.fresh();
         c.pin_off = 0;

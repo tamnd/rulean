@@ -2,7 +2,7 @@
 //!
 //! `v_check_value` and `v_check_type` give true if engine V accepts the check. They give false if engine V stops, and then engine R does the check. Engine V never rejects, so a gap of engine V costs time but does not change a verdict.
 //!
-//! The arena and the memos are kept across declarations (spec perf/19.9). They are reset when the arena is larger than `V_SESSION_BYTES`.
+//! The arena and the memos are kept across declarations (spec perf/19.9). They are reset when the arena is larger than the session limit of the checker (`v_session_limit`).
 //!
 //! The memory of engine V counts in the budget of `--max-memory` (spec perf/19.10). Engine V does not start a check when the budget does not have `V_SESSION_BYTES` free, and engine V releases all its memory when a check ends above the budget. Thus engine V never causes a memory limit error: engine R then checks the declaration in the memory that engine V released.
 
@@ -14,10 +14,23 @@ use crate::tc::Checker;
 use crate::veval::{V_FUEL, V_WORK, VState};
 use crate::vvalue::{VEnv, VId, VNode, VSub};
 
-/// The live size of the arena of engine V above which the next declaration resets it. The memo arrays have a fixed largest size, so they do not count.
+/// The smallest session limit: the live size of the arena of engine V above which the next declaration resets it. Engine V also starts a check only when the budget has this many bytes free. The memo arrays have a fixed largest size, so they do not count.
 pub const V_SESSION_BYTES: usize = 512 << 20;
-/// The live size of the arena of engine V above which an unfold makes engine V stop. The arena then holds the values of a unary recursion, and engine R checks the declaration.
+/// The largest session limit. With this limit, the session of one thread is not reset on Init and Std (spec perf/19.37).
+pub const V_SESSION_MAX: usize = 2048 << 20;
+/// The growth of the arena of engine V in one check above which an unfold makes engine V stop. The arena then holds the values of a unary recursion, and engine R checks the declaration.
 pub const V_CHECK_BYTES: usize = 1024 << 20;
+
+/// The session limit of each of `workers` checkers with the budget `max_memory` (spec perf/19.37). Each worker gets one eighth of its part of the budget, because the store and the environment use the most memory. The limit is at least `V_SESSION_BYTES` and at most `V_SESSION_MAX`. With no budget, the limit is `V_SESSION_MAX`.
+pub fn v_session_limit(max_memory: usize, workers: usize) -> usize {
+    let w = if workers == 0 { 1 } else { workers };
+    let share = if max_memory == usize::MAX {
+        V_SESSION_MAX
+    } else {
+        max_memory / 8 / w
+    };
+    share.clamp(V_SESSION_BYTES, V_SESSION_MAX)
+}
 
 impl<S: Source<B>, B: Base> Checker<S, B> {
     /// True if the memory of this checker and of the other checkers is above the budget less `free`.
@@ -51,7 +64,7 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         let n = self.env.len();
         let g = self.st.scratch_gen();
         if self.vs.a.full()
-            || self.vs.a.live_bytes() > V_SESSION_BYTES
+            || self.vs.a.live_bytes() > self.v_session
             || n < self.vs.env_len
             || g != self.vs.scratch_gen
         {
@@ -67,7 +80,8 @@ impl<S: Source<B>, B: Base> Checker<S, B> {
         self.vs.work_start = self.vs.stats.work();
         self.vs.check_end = self.vs.work_start + V_WORK;
         self.vs.work_end = self.vs.check_end;
-        self.vs.bytes_end = V_CHECK_BYTES;
+        self.vs.bytes_end = self.vs.a.live_bytes().saturating_add(V_CHECK_BYTES);
+        self.vs.check_bytes = self.vs.bytes_end;
         self.vs.stk.truncate(0);
         true
     }

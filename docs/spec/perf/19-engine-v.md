@@ -161,7 +161,7 @@ The session is reset when the arena is larger than a limit. The first limit was 
 | 512 MiB | 53.2 G | 1031 MB | 97.1 G | 1342 MB |
 | 1024 MiB | 52.0 G | 1590 MB | 94.7 G | 1956 MB |
 
-Each halving of the limit costs 1% to 3% more instructions and saves 15% to 30% of the RSS. The limit is 512 MiB. The RSS of the same run changes by up to 0.5 GB on the test machine, so the RSS column shows a trend and not an exact cost.
+Each halving of the limit costs 1% to 3% more instructions and saves 15% to 30% of the RSS. The limit was 512 MiB. 19.37 makes the limit a part of the budget of `--max-memory`, from 512 MiB to 2048 MiB. The RSS of the same run changes by up to 0.5 GB on the test machine, so the RSS column shows a trend and not an exact cost.
 
 A memo and a value of engine V keep the handles of terms. A handle of the frozen tier names the same term for all of the run. A handle of the scratch tier names a term only until the end of its declaration (spec 04.8). Engine V gets a scratch term only with the theorem tier (spec perf/20.5.1), because the tier reads the value of a theorem into the scratch tier just before its check. In v0.9.0, `clear_scratch` started the scratch indices again at 0, so the next declaration gave an old handle to a new term. A memo of engine V then found a fact about a different term. On the Arena files with `--theorem-tier on`, this caused an index panic in `v_eq`, and a wrong fact could also change a verdict. Now `clear_scratch` does not use a scratch handle again. The first scratch index of each kind moves past the nodes of the last declaration, and the read of a scratch node subtracts this offset. When the offset of a kind is more than half of the indices of the kind, all offsets start again at 0 and the count `scratch_gen` of the store changes. Engine V resets its session when this count changes, and the reset also removes the masks of scratch terms. The offset costs 0.2 G to 0.6 G more instructions on Init and Std (0.3% to 0.7%) with no tier, and the counts of the check do not change. The other method is that engine V declines a value in the scratch tier. With `--theorem-tier on`, this costs 87.6 G and not 60.8 G on Init, and 153.8 G and not 109.0 G on Std, so it is not used.
 
@@ -1245,3 +1245,55 @@ The new `scripts/pgo-build.sh` was run on server3 with no variable set. It made 
 - If a step fails, or on a system that is not Linux, the script writes a message and trains on the tarball only. The variable `RULEAN_PGO_NO_INIT` skips the step.
 
 The Arena builds on Linux, so its entry gets the profile with `init`. The release binaries for macOS and Windows keep the profile of the tarball. The training of a Linux target takes about 3 minutes more, so the timeout of the job profile goes from 30 to 45 minutes.
+
+## 19.37 The session limit is a part of the budget
+
+After 19.36, `std` is 73.47 G and the target is 68.2 G (7.2% more). This section finds where `std` is slower than `init` for each unit of work, and removes the largest cause that is not a hot loop.
+
+### 19.37.1 The measure of each declaration
+
+A measure build (not merged) counts the user instructions of each `add_decl` with `perf_event_open`, and writes the name, the kind, the instructions and the work count of each declaration. All counts are from server3 with one thread and no PGO.
+
+- The sum over the declarations is 34.58 G on `init` and 63.92 G on `std`. The rest is the parse, the SHA-256 and the start.
+- The 42,599 declarations of `std` that are not in `init` use 27.81 G: the theorems 25.15 G and the definitions 2.16 G. This is 1,102 instructions for each unit of work, and 950 on `init`.
+- By prefix: `Std.Tactic` (the bit blaster of `bv_decide`) 5.81 G, `_private.Std` 4.93 G, `Std.DTreeMap` 4.59 G, `Std.DHashMap` 3.10 G and `Std.Sat` 1.45 G. The 1000 most expensive declarations use 58.6%.
+- Some declarations get a single cost of 100 M to 390 M instructions, and the same declaration is cheap in the other run. Examples are `Std.Associative.assoc` (96.6 M on `init`, 62 k on `std`) and `Std.DTreeMap.Internal.Impl.SameKeys.balanced` (196.5 M for 2,409 units of work).
+
+Callgrind of only the 6 largest of these declarations on `std` gives 1.22 G. `VState::reset` uses 432 M, because the reset writes each slot of the tables of the arena and of the memos. The growth of the tables of the arena (`Table::put`, which doubles the table and puts each value again) uses 770 M. The growth happens once for each size, so it is not a loss. The reset is a loss.
+
+### 19.37.2 The cause of the resets
+
+A second measure build writes the cause of each reset of the session. `init` has 1 reset and `std` has 3. Each reset comes from the size of the arena above the session limit (512 MiB). No reset comes from a full arena, a shorter environment or a new `scratch_gen`. The reset itself costs about 127 M instructions. The larger cost is that the next declarations compute again the values and the facts that the reset removed.
+
+### 19.37.3 The trap of the bound of one check
+
+The first test with a session limit of 2048 MiB made `std` slower: 108.4 G and not 86.7 G, with 19,861 declined declarations. The cause is `V_CHECK_BYTES`. It was a bound on the live size of the arena, not on the growth in one check. Above 1024 MiB of arena, each unfold stopped, and engine R checked the declaration. With a limit of 512 MiB, the arena at the start of a check is at most 512 MiB, so a check could grow by at least 512 MiB, and the bound was correct.
+
+Now the bound of a check is the live size at the start of the check plus `V_CHECK_BYTES` (`check_bytes`). The retry of `v_eq_core` and the probe of 19.33 put a lower bound below it, as before. With a limit of 512 MiB, the counts of the new bound are the same as the counts of the old bound (48.06 G and 86.67 G), so this change alone does not change the work.
+
+### 19.37.4 The measures
+
+The instructions of `rulean check --threads 1` with no PGO, on server3:
+
+| Session limit | `init` | `std` | Resets of `init` | Resets of `std` |
+|---|---|---|---|---|
+| 128 MiB | 51.68 G | 92.40 G | 8 | 15 |
+| 256 MiB | 49.55 G | 89.06 G | 3 | 7 |
+| 512 MiB (before) | 48.06 G | 86.66 G | 1 | 3 |
+| 1024 MiB | 47.14 G | 85.13 G | 0 | 1 |
+| 2048 MiB, bound of 19.37.3 | 47.15 G (-1.89%) | 83.97 G (-3.11%) | 0 | 0 |
+| 8192 MiB, bound of 19.37.3 | 47.15 G | 83.97 G | 0 | 0 |
+
+Without a reset, `std` does 15.48 M evaluations and not 17.14 M. The RSS goes from 0.95 GB to 1.33 GB on `init`, and from 1.33 GB to 2.35 GB on `std`. The verdicts do not change, and the count of declined declarations stays the same (26 on `init`, 47 and not 48 on `std`).
+
+The perf set (the 44 tests of 19.36.1) gives 51.38 G before and after. Each test changes by less than 0.1%, which is the noise of the start of a run. The tests with the most instructions (`magma-list-pair-n21`, `grind-field-kernel-cancel`, `gf3-matrix-product`) change by less than 0.05%.
+
+### 19.37.5 The decision
+
+The session limit of a checker is `v_session_limit(budget, workers)`: one eighth of the part of the budget of each checker, from 512 MiB (`V_SESSION_BYTES`) to 2048 MiB (`V_SESSION_MAX`). With no budget, the limit is 2048 MiB. The CLI gives the number of workers (`--threads`), and each worker of the check stage gets the limit of the main checker.
+
+- With one thread on a machine of 16 GB, the default budget is 12.8 GB, so the limit is 1.6 GiB. With this budget, `init` and `std` have no reset and give the counts of the 2048 MiB line.
+- With 4 threads on the same machine, the limit stays 512 MiB, so the memory of the workers does not grow.
+- Engine V still starts a check only when the budget has `V_SESSION_BYTES` free (19.9). So a session larger than 512 MiB does not cause a memory limit error.
+
+The other method is a reset that keeps the memo entries and copies their values to a new arena (a copying collector with the memos as roots). It keeps the RSS lower, but it costs a copy and a change of each handle in the memos. A wrong change gives a wrong fact, so this method has a soundness risk that the limit does not have. It is not used now.

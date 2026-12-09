@@ -65,7 +65,7 @@ A neutral value is made in one step from a head, a spine prefix and the new argu
 
 ## 19.4 Evaluation
 
-`eval(term, env, sub)` gives a value. It reads the memo at (term, env, sub) first, where `env` is the environment of the term pruned as in 19.5. The memo is a direct-mapped table that starts with 2^12 entries and grows to 2^20 entries when it fills, so it can lose an entry but it has no walk. A bound variable reads no memo, because the read of the environment is cheaper than the memo. A sort, a constant and a literal do not read the environment, so they use a second direct-mapped memo of 2^16 entries at the key (term, sub). On Init, 15.1 M of the 40 M atom evaluations are constants, and this memo decreases the time of engine V from 55.5 G to 52.6 G instructions.
+`eval(term, env, sub)` gives a value. It reads the memo at (term, env, sub) first, where `env` is the environment of the term pruned as in 19.5. The memo is a direct-mapped table that starts with 2^12 entries and grows to 2^22 entries when it fills (19.38), so it can lose an entry but it has no walk. A bound variable reads no memo, because the read of the environment is cheaper than the memo. A sort, a constant and a literal do not read the environment, so they use a second direct-mapped memo of 2^16 entries at the key (term, sub). On Init, 15.1 M of the 40 M atom evaluations are constants, and this memo decreases the time of engine V from 55.5 G to 52.6 G instructions.
 
 | Term | Value |
 |---|---|
@@ -1297,3 +1297,29 @@ The session limit of a checker is `v_session_limit(budget, workers)`: one eighth
 - Engine V still starts a check only when the budget has `V_SESSION_BYTES` free (19.9). So a session larger than 512 MiB does not cause a memory limit error.
 
 The other method is a reset that keeps the memo entries and copies their values to a new arena (a copying collector with the memos as roots). It keeps the RSS lower, but it costs a copy and a change of each handle in the memos. A wrong change gives a wrong fact, so this method has a soundness risk that the limit does not have. It is not used now.
+
+## 19.38 The size of the memos
+
+After 19.37, engine V keeps its memos across the declarations of `std` with no reset. The memos are direct-mapped, so a new entry can remove an old entry at the same slot. With the session kept, more entries are useful, so this section measures the largest size of the eval memo (with the infer memo) and of the equality cache.
+
+### 19.38.1 The measures
+
+The instructions of `rulean check --threads 1` with no PGO, on server3, after 19.37. The name gives the log2 of the largest size of the eval memo and of the equality cache.
+
+| Sizes | `init` | `std` | Evaluations of `std` | RSS of `std` |
+|---|---|---|---|---|
+| 20 and 18 (before) | 47.15 G | 83.97 G | 15.48 M | 2.35 GB |
+| 20 and 20 | 47.10 G | 83.62 G | 15.46 M | 2.35 GB |
+| 22 and 18 | 47.09 G | 83.13 G | 14.92 M | 2.56 GB |
+| 22 and 20 | 47.04 G (-0.24%) | 82.83 G (-1.35%) | 14.91 M | 2.58 GB |
+| 24 and 20 | 48.00 G | 84.03 G | 15.09 M | 3.46 GB |
+
+The verdicts do not change, and the count of declined declarations stays the same (26 on `init`, 47 on `std`).
+
+A larger eval memo removes about 0.57 M evaluations on `std`. A larger equality cache removes about 0.16 M comparisons. With 2^24 entries, the eval memo is 0.9 GB larger, and a lookup misses the cache of the processor more often. Also, the memo grows to 2^24 entries on `init`, and the growth writes each slot. So 24 is slower on both exports.
+
+The perf set (the 44 tests of 19.36.1) gives 51.39 G with the sizes 22 and 20, and 51.38 G before. Each test changes by less than 0.06%. Three runs of `grind-field-kernel-cancel`, which changed by 0.05% in the first run, give 5.8803 G, 5.8802 G and 5.8802 G with the new sizes, and 5.8803 G, 5.8803 G and 5.8802 G before. So the change is the noise of a run, and no test is slower.
+
+### 19.38.2 The decision
+
+The largest size of the eval memo and of the infer memo is 2^22 entries (`EVAL_BITS_MAX`), and the largest size of the equality cache is 2^20 entries (`EQ_BITS_MAX`). The memos start with the same small sizes as before, so a small export does not pay for the larger tables. The RSS of `std` grows by 0.23 GB. The memos grow only when they fill, so the session limit of 19.37 and the budget check of 19.9 do not change.

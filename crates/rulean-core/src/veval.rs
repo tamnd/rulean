@@ -22,10 +22,10 @@ use crate::vvalue::{Slot, VArena, VClo, VEnv, VHead, VId, VNode, VSub};
 
 /// The log2 of the number of entries of the eval memo and the infer memo, at the start and at most. The memos start small, so a small export does not pay for large tables, and they grow when they fill (`v_grow`).
 const EVAL_BITS_START: u32 = 12;
-const EVAL_BITS_MAX: u32 = 20;
+const EVAL_BITS_MAX: u32 = 22;
 /// The log2 of the number of entries of the equality cache, at the start and at most.
 const EQ_BITS_START: u32 = 10;
-const EQ_BITS_MAX: u32 = 18;
+const EQ_BITS_MAX: u32 = 20;
 /// The log2 of the number of entries of the mask table.
 const MASK_BITS: u32 = 20;
 /// The log2 of the number of entries of the prune memo.

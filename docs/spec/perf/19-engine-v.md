@@ -1323,3 +1323,37 @@ The perf set (the 44 tests of 19.36.1) gives 51.39 G with the sizes 22 and 20, a
 ### 19.38.2 The decision
 
 The largest size of the eval memo and of the infer memo is 2^22 entries (`EVAL_BITS_MAX`), and the largest size of the equality cache is 2^20 entries (`EQ_BITS_MAX`). The memos start with the same small sizes as before, so a small export does not pay for the larger tables. The RSS of `std` grows by 0.23 GB. The memos grow only when they fill, so the session limit of 19.37 and the budget check of 19.9 do not change.
+
+## 19.39 The growth of the tables
+
+### 19.39.1 The cost
+
+A `callgrind` profile of the check of `std` (`--threads 1`, no PGO, main after #372) gives a flat profile, with no function above 3.3% of the count without `sha256`. But one part of the store code is general for each table: the growth. Each hash-cons table (the values, the environments and the substitutions of engine V, and the tables of the store) starts small and doubles when its load is above its limit. A growth makes a new table, fills each of its slots with the free mark, and puts each value of the old table again.
+
+On `std` the profile gives 130 growths. `Table::with_capacity` under the growths uses 0.98 G, and the puts of the old values (34.9 M puts) use 0.98 G more. So the growth is about 2 G, or 2.7% of the check. The fill was a loop of `push`, which tests the capacity of the `Vec` at each slot and writes 8 bytes. The put of an old value was the general `put`, which tests the epochs and the limit at each value.
+
+### 19.39.2 The change
+
+1. `Table::with_capacity` makes its slots with `vec!` and one copied free slot. This is one loop of plain stores, and the compiler makes it wide.
+2. The growth of a table without epochs puts each old value with a walk on the plain slots, and it does not test the limit. The old load was at most 7/8 of the old slots, so the count is below the limit of the new table, and no put makes the table grow again. A table with epochs uses `put_new` as before.
+
+The tables, the handles and the order of the values in each walk do not change, so the store, the report and each verdict are the same.
+
+### 19.39.3 The measures
+
+The instructions of `rulean check --threads 1` on server3, with no report:
+
+| Run | Before | After |
+|---|---|---|
+| `init`, parse only | 6.587 G | 6.457 G |
+| `std`, parse only | 11.156 G | 10.898 G |
+| `init`, check | 42.097 G | 40.953 G (-2.72%) |
+| `std`, check | 74.492 G | 72.207 G (-3.07%) |
+| perf set, check | 51.07 G | 50.02 G (-2.07%) |
+| `init`, check, PGO build | 38.71 G | 37.55 G (-3.00%) |
+| `std`, check, PGO build | 68.47 G | 66.15 G (-3.39%) |
+| perf set, check, PGO build | 45.06 G | 43.98 G (-2.40%) |
+
+Each of the 44 tests of the perf set is faster, from -0.56% (`identical-nesting`) to -6.46% (`grind-field-kernel-cancel`), and the verdicts do not change.
+
+With the PGO build, `init` and `std` are now below one tenth of the official kernel (spec 18.5): 37.55 G against 41.3 G, and 66.15 G against 68.2 G. The perf set (43.98 G) is below each target of 18.5. The targets of one tenth of nanoda (23.7 G for `init` and 36.4 G for `std`) are not met yet.

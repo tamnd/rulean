@@ -94,24 +94,30 @@ impl Table {
     /// A new empty table with room for at least `n` slots. The capacity is a power of two.
     pub fn with_capacity(n: usize, use_epochs: bool) -> Table {
         let cap = Table::capacity_for(n);
-        let mut slots = Vec::with_capacity(if use_epochs { 0 } else { cap });
-        let mut eslots = Vec::with_capacity(if use_epochs { cap } else { 0 });
-        let mut i = 0;
-        while i < cap {
-            if use_epochs {
-                eslots.push(EpochSlot {
+        // `vec!` with a copied slot is one loop of plain stores, which the compiler makes wide. A loop of `push` tests the capacity at each slot. This fill is most of the cost of a growth (spec perf/19.39).
+        let slots = if use_epochs {
+            Vec::new()
+        } else {
+            alloc::vec![
+                Slot {
+                    hash: 0,
+                    value: FREE,
+                };
+                cap
+            ]
+        };
+        let eslots = if use_epochs {
+            alloc::vec![
+                EpochSlot {
                     epoch: 0,
                     hash: 0,
                     value: FREE,
-                });
-            } else {
-                slots.push(Slot {
-                    hash: 0,
-                    value: FREE,
-                });
-            }
-            i += 1;
-        }
+                };
+                cap
+            ]
+        } else {
+            Vec::new()
+        };
         Table {
             slots,
             eslots,
@@ -313,11 +319,27 @@ impl Table {
         self.wide = wide;
         self.set_limit();
         let mut i = 0;
-        while i < old.capacity() {
-            if let Probe::Full(h, v) = old.get(i) {
-                self.put_new(h, v);
+        if self.use_epochs {
+            while i < old.capacity() {
+                if let Probe::Full(h, v) = old.get(i) {
+                    self.put_new(h, v);
+                }
+                i += 1;
             }
-            i += 1;
+        } else {
+            // The new table has two times the slots and the same values. The old load was at most 7/8, so the count is below the limit of the new table, and no put makes it grow again. The walk reads the plain slots and does not test the limit.
+            while i < old.slots.len() {
+                let s = old.slots[i];
+                if s.value != FREE {
+                    let mut pos = self.start(s.hash);
+                    while self.slots[pos].value != FREE {
+                        pos = self.next(pos);
+                    }
+                    self.slots[pos] = s;
+                    self.count += 1;
+                }
+                i += 1;
+            }
         }
     }
 }

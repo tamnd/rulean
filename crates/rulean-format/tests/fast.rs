@@ -9,7 +9,7 @@ use rulean_store::Store;
 
 const META: &str = r#"{"meta":{"exporter":{"name":"lean4export","version":"3.1.0"},"format":{"version":"3.1.0"},"lean":{"githash":"0","version":"4.36.0"}}}"#;
 
-/// The records of a small export. Each line has the form of lean4export. The fast path reads each line except the meta line and the declarations.
+/// The records of a small export. Each line has the form of lean4export. The fast path reads each line except the meta line and the `axiom` declaration.
 const BASE: &[&str] = &[
     r#"{"in":1,"str":{"pre":0,"str":"Nat"}}"#,
     r#"{"in":2,"num":{"i":3,"pre":1}}"#,
@@ -36,6 +36,13 @@ const BASE: &[&str] = &[
     r#"{"ie":15,"strVal":"hello, world"}"#,
     r#"{"ie":16,"strVal":""}"#,
     r#"{"axiom":{"isUnsafe":false,"levelParams":[],"name":1,"type":0}}"#,
+    r#"{"thm":{"all":[1],"levelParams":[],"name":1,"type":0,"value":3}}"#,
+    r#"{"thm":{"all":[1,2],"levelParams":[1,3],"name":2,"type":1,"value":5}}"#,
+    r#"{"def":{"all":[2],"hints":"abbrev","levelParams":[1],"name":2,"safety":"safe","type":0,"value":3}}"#,
+    r#"{"def":{"all":[2],"hints":{"regular":7},"levelParams":[],"name":2,"safety":"unsafe","type":0,"value":3}}"#,
+    r#"{"def":{"all":[3],"hints":"opaque","levelParams":[1,2],"name":3,"safety":"partial","type":0,"value":3}}"#,
+    r#"{"opaque":{"all":[1],"isUnsafe":false,"levelParams":[],"name":1,"type":0,"value":3}}"#,
+    r#"{"opaque":{"all":[1],"isUnsafe":true,"levelParams":[2],"name":1,"type":0,"value":3}}"#,
 ];
 
 /// Parses `input` with and without the fast path, checks that the results are equal, and gives the number of lines that the fast path read.
@@ -96,7 +103,7 @@ fn export(lines: &[&str]) -> String {
 #[test]
 fn the_fast_path_reads_the_lean4export_forms() {
     let n = same(export(BASE).as_bytes());
-    // Each line except the meta line, the declaration and the lines that grow an index table. The general parser reads these, because it checks the memory budget after the store call (spec perf/05.4). In this export, the three tables grow at most 9 times in total.
+    // Each line except the meta line, the `axiom` declaration and the lines that grow an index table. The general parser reads these, because it checks the memory budget after the store call (spec perf/05.4). In this export, the three tables grow at most 9 times in total.
     assert!(n + 9 >= BASE.len() as u64 - 1, "{n} lines on the fast path");
 }
 
@@ -275,6 +282,95 @@ const CHANGES: &[(&str, &str)] = &[
     (
         r#"{"ie":12,"proj":{"idx":0,"struct":5,"typeName":1}}"#,
         r#"{"ie":12,"mdata":{"data":{},"expr":5}}"#,
+    ),
+    // Declarations.
+    (
+        r#"{"thm":{"all":[1],"levelParams":[],"name":1,"type":0,"value":3}}"#,
+        r#"{"thm":{"all":[],"levelParams":[],"name":1,"type":0,"value":3}}"#,
+    ),
+    (
+        r#"{"thm":{"all":[1],"levelParams":[],"name":1,"type":0,"value":3}}"#,
+        r#"{"thm":{"all":[1],"levelParams":[1,],"name":1,"type":0,"value":3}}"#,
+    ),
+    (
+        r#"{"thm":{"all":[1],"levelParams":[],"name":1,"type":0,"value":3}}"#,
+        r#"{"thm":{"all":[9],"levelParams":[],"name":1,"type":0,"value":3}}"#,
+    ),
+    (
+        r#"{"thm":{"all":[1],"levelParams":[],"name":1,"type":0,"value":3}}"#,
+        r#"{"thm":{"all":[1],"levelParams":[],"name":9,"type":0,"value":3}}"#,
+    ),
+    (
+        r#"{"thm":{"all":[1],"levelParams":[],"name":1,"type":0,"value":3}}"#,
+        r#"{"thm":{"all":[1],"levelParams":[],"name":1,"type":0,"value":99}}"#,
+    ),
+    (
+        r#"{"thm":{"all":[1],"levelParams":[],"name":1,"type":0,"value":3}}"#,
+        r#"{"thm":{"all":[1],"levelParams":[],"name":1,"type":99,"value":3}}"#,
+    ),
+    (
+        r#"{"thm":{"all":[1],"levelParams":[],"name":1,"type":0,"value":3}}"#,
+        r#"{"thm":{"all":[1],"levelParams":[],"name":1,"value":3,"type":0}}"#,
+    ),
+    (
+        r#"{"thm":{"all":[1],"levelParams":[],"name":1,"type":0,"value":3}}"#,
+        r#"{"thm":{"all":[1],"levelParams":[],"name":1,"type":0,"value":3},"x":1}"#,
+    ),
+    (
+        r#"{"thm":{"all":[1],"levelParams":[],"name":1,"type":0,"value":3}}"#,
+        r#"{"thm":{"all":[1],"levelParams":[],"name":01,"type":0,"value":3}}"#,
+    ),
+    (
+        r#"{"thm":{"all":[1],"levelParams":[],"name":1,"type":0,"value":3}}"#,
+        r#"{"thm":{"all":[1],"levelParams":[],"name":1,"type":0,"value":3}} "#,
+    ),
+    (
+        r#"{"def":{"all":[2],"hints":{"regular":7},"levelParams":[],"name":2,"safety":"unsafe","type":0,"value":3}}"#,
+        r#"{"def":{"all":[2],"hints":{"regular":4294967296},"levelParams":[],"name":2,"safety":"unsafe","type":0,"value":3}}"#,
+    ),
+    (
+        r#"{"def":{"all":[2],"hints":{"regular":7},"levelParams":[],"name":2,"safety":"unsafe","type":0,"value":3}}"#,
+        r#"{"def":{"all":[2],"hints":{"regular":4294967295},"levelParams":[],"name":2,"safety":"unsafe","type":0,"value":3}}"#,
+    ),
+    (
+        r#"{"def":{"all":[2],"hints":{"regular":7},"levelParams":[],"name":2,"safety":"unsafe","type":0,"value":3}}"#,
+        r#"{"def":{"all":[2],"hints":"Abbrev","levelParams":[],"name":2,"safety":"unsafe","type":0,"value":3}}"#,
+    ),
+    (
+        r#"{"def":{"all":[2],"hints":{"regular":7},"levelParams":[],"name":2,"safety":"unsafe","type":0,"value":3}}"#,
+        r#"{"def":{"all":[2],"hints":"abbreviation","levelParams":[],"name":2,"safety":"unsafe","type":0,"value":3}}"#,
+    ),
+    (
+        r#"{"def":{"all":[2],"hints":{"regular":7},"levelParams":[],"name":2,"safety":"unsafe","type":0,"value":3}}"#,
+        r#"{"def":{"all":[2],"hints":{"regular":7,"x":1},"levelParams":[],"name":2,"safety":"unsafe","type":0,"value":3}}"#,
+    ),
+    (
+        r#"{"def":{"all":[2],"hints":{"regular":7},"levelParams":[],"name":2,"safety":"unsafe","type":0,"value":3}}"#,
+        r#"{"def":{"all":[2],"hints":{"regular":7},"levelParams":[],"name":2,"safety":"unsafes","type":0,"value":3}}"#,
+    ),
+    (
+        r#"{"def":{"all":[2],"hints":{"regular":7},"levelParams":[],"name":2,"safety":"unsafe","type":0,"value":3}}"#,
+        r#"{"def":{"all":[2],"hints":{"regular":7},"levelParams":[],"name":2,"safety":"pure","type":0,"value":3}}"#,
+    ),
+    (
+        r#"{"def":{"all":[2],"hints":{"regular":7},"levelParams":[],"name":2,"safety":"unsafe","type":0,"value":3}}"#,
+        r#"{"def":{"all":[2],"hints":{"regular":7},"levelParams":[],"name":2,"safety":"unsafe","type":0,"value":30}}"#,
+    ),
+    (
+        r#"{"opaque":{"all":[1],"isUnsafe":true,"levelParams":[2],"name":1,"type":0,"value":3}}"#,
+        r#"{"opaque":{"all":[1],"isUnsafe":"true","levelParams":[2],"name":1,"type":0,"value":3}}"#,
+    ),
+    (
+        r#"{"opaque":{"all":[1],"isUnsafe":true,"levelParams":[2],"name":1,"type":0,"value":3}}"#,
+        r#"{"opaque":{"all":[1],"isUnsafe":tru,"levelParams":[2],"name":1,"type":0,"value":3}}"#,
+    ),
+    (
+        r#"{"opaque":{"all":[1],"isUnsafe":true,"levelParams":[2],"name":1,"type":0,"value":3}}"#,
+        r#"{"opaque":{"all":[1],"isUnsafe":true,"levelParams":[20],"name":1,"type":0,"value":3}}"#,
+    ),
+    (
+        r#"{"opaque":{"all":[1],"isUnsafe":true,"levelParams":[2],"name":1,"type":0,"value":3}}"#,
+        r#"{"opaque":{"all":[1],"isUnsafe":true,"levelParams":[2],"name":1,"type":0}}"#,
     ),
     (r#"{"ie":0,"sort":0}"#, r#"{"ie":0,"sort":0,"ie":0}"#),
     (r#"{"ie":0,"sort":0}"#, r#"{"ie":0}"#),

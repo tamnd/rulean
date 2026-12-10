@@ -1,10 +1,15 @@
 //! The template fast path of the NDJSON parser (spec perf/05.3).
 //!
 //! lean4export writes each name, level and expression record in one fixed form: the keys are in alphabetical order, with no spaces. The fast path compares a line with these forms byte by byte, and reads the numbers and the strings between the fixed texts. It changes nothing until the full line matches and each index of the line is defined. Then it makes the same store calls as the general parser, in the same order. If a byte does not match, or an index is not defined, or the index table must grow, the fast path gives the line back, and the general parser reads it from the start. So the fast path accepts only lines that the general parser accepts, and it gives the same result on them.
+//!
+//! The `thm`, `def` and `opaque` declarations have fixed forms too (spec perf/05.12). A declaration line changes no table and no store, so the fast path only reads it and gives the `Decl`.
 
+use alloc::vec::Vec;
 use rulean_nat::Nat;
-use rulean_store::ids::{low, raw};
+use rulean_store::ids::{LAZY, low, raw};
 use rulean_store::{BinderInfo, ExprId, LevelId, NameId, Store};
+
+use crate::decl::{Decl, Defn, Hints, Opaque, Safety, Thm};
 
 use super::{MAX_NAT_BITS, MAX_NAT_DIGITS, MAX_TABLE_INDEX, Parser, Record, UNDEF};
 use crate::json::{bytes_eq, utf8_valid};
@@ -733,6 +738,209 @@ impl Parser {
         }
         done
     }
+
+    // Declarations.
+
+    /// Reads a `thm`, `def` or `opaque` line on the fast path (spec perf/05.12). `b` is the line without its newline. The result is the declaration if the line has the form of lean4export and each index is defined. Otherwise the result is `None`, nothing changed, and the general parser reads the line.
+    pub(super) fn fast_decl(&mut self, b: &[u8]) -> Option<Decl> {
+        let c2 = if b.len() > 4 { b[2] } else { 0 };
+        let d = match c2 {
+            b't' => self.fast_thm(b),
+            b'd' => self.fast_def(b),
+            b'o' => self.fast_opaque(b),
+            _ => None,
+        };
+        if matches!(d, Some(_)) {
+            self.fast_lines += 1;
+        }
+        d
+    }
+
+    /// `{"thm":{"all":[N,...],"levelParams":[N,...],"name":N,"type":T,"value":V}}`
+    fn fast_thm(&self, b: &[u8]) -> Option<Decl> {
+        let mut c = Cur::new(0);
+        c.lit(b, b"{\"thm\":{\"all\":[");
+        let all = self.fast_names(&mut c, b);
+        c.lit(b, b"],\"levelParams\":[");
+        let lparams = self.fast_names(&mut c, b);
+        c.lit(b, b"],\"name\":");
+        let n = c.num(b);
+        c.lit(b, b",\"type\":");
+        let t = c.num(b);
+        c.lit(b, b",\"value\":");
+        let v = c.num(b);
+        c.lit(b, b"}}");
+        let name = self.fast_name_ref(&mut c, n);
+        let ty = self.fast_decl_expr(&mut c, t);
+        let value = self.fast_thm_value(&mut c, v);
+        if c.end(b) {
+            Some(Decl::Thm(Thm {
+                name,
+                lparams,
+                ty,
+                value,
+                all,
+            }))
+        } else {
+            None
+        }
+    }
+
+    /// `{"def":{"all":[N,...],"hints":H,"levelParams":[N,...],"name":N,"safety":S,"type":T,"value":V}}`
+    fn fast_def(&self, b: &[u8]) -> Option<Decl> {
+        let mut c = Cur::new(0);
+        c.lit(b, b"{\"def\":{\"all\":[");
+        let all = self.fast_names(&mut c, b);
+        c.lit(b, b"],\"hints\":");
+        let hints = fast_hints(&mut c, b);
+        c.lit(b, b",\"levelParams\":[");
+        let lparams = self.fast_names(&mut c, b);
+        c.lit(b, b"],\"name\":");
+        let n = c.num(b);
+        c.lit(b, b",\"safety\":");
+        let safety = fast_safety(&mut c, b);
+        c.lit(b, b",\"type\":");
+        let t = c.num(b);
+        c.lit(b, b",\"value\":");
+        let v = c.num(b);
+        c.lit(b, b"}}");
+        let name = self.fast_name_ref(&mut c, n);
+        let ty = self.fast_decl_expr(&mut c, t);
+        let value = self.fast_decl_expr(&mut c, v);
+        if c.end(b) {
+            Some(Decl::Defn(Defn {
+                name,
+                lparams,
+                ty,
+                value,
+                hints,
+                safety,
+                all,
+            }))
+        } else {
+            None
+        }
+    }
+
+    /// `{"opaque":{"all":[N,...],"isUnsafe":B,"levelParams":[N,...],"name":N,"type":T,"value":V}}`
+    fn fast_opaque(&self, b: &[u8]) -> Option<Decl> {
+        let mut c = Cur::new(0);
+        c.lit(b, b"{\"opaque\":{\"all\":[");
+        let all = self.fast_names(&mut c, b);
+        c.lit(b, b"],\"isUnsafe\":");
+        let unsafe_on = c.ok && c.i < b.len() && b[c.i] == b't';
+        c.boolean(b);
+        c.lit(b, b",\"levelParams\":[");
+        let lparams = self.fast_names(&mut c, b);
+        c.lit(b, b"],\"name\":");
+        let n = c.num(b);
+        c.lit(b, b",\"type\":");
+        let t = c.num(b);
+        c.lit(b, b",\"value\":");
+        let v = c.num(b);
+        c.lit(b, b"}}");
+        let name = self.fast_name_ref(&mut c, n);
+        let ty = self.fast_decl_expr(&mut c, t);
+        let value = self.fast_decl_expr(&mut c, v);
+        let safety = if unsafe_on {
+            Safety::Unsafe
+        } else {
+            Safety::Safe
+        };
+        if c.end(b) {
+            Some(Decl::Opaque(Opaque {
+                name,
+                lparams,
+                ty,
+                value,
+                safety,
+                all,
+            }))
+        } else {
+            None
+        }
+    }
+
+    /// Reads the name indices `N,N,...` of a list, up to its `]`. An empty list gives an empty vector.
+    fn fast_names(&self, c: &mut Cur, b: &[u8]) -> Vec<NameId> {
+        let mut out = Vec::new();
+        let mut more = c.ok && c.i < b.len() && b[c.i] != b']';
+        while more {
+            let v = c.num(b);
+            let n = self.fast_name_ref(c, v);
+            out.push(n);
+            more = c.ok && c.i < b.len() && b[c.i] == b',';
+            if more {
+                c.i += 1;
+            }
+        }
+        out
+    }
+
+    /// The expression of index `k` in a declaration. A skipped line (`LAZY`) is not defined here, as in `expr_ref`.
+    fn fast_decl_expr(&self, c: &mut Cur, k: u64) -> ExprId {
+        let v = self.exprs.get(k);
+        if v == UNDEF || v == LAZY.0 {
+            c.ok = false;
+            ExprId(0)
+        } else {
+            ExprId(v)
+        }
+    }
+
+    /// The value of a theorem: a skipped line gives `LAZY`, as in `value_at`.
+    fn fast_thm_value(&self, c: &mut Cur, k: u64) -> ExprId {
+        let v = self.exprs.get(k);
+        if v == UNDEF {
+            c.ok = false;
+            ExprId(0)
+        } else {
+            ExprId(v)
+        }
+    }
+}
+
+/// Reads the hints of a definition: `"abbrev"`, `"opaque"` or `{"regular":N}` with `N` in `u32`.
+fn fast_hints(c: &mut Cur, b: &[u8]) -> Hints {
+    let mut h = Hints::Opaque;
+    if c.ok {
+        let c0 = if c.i < b.len() { b[c.i] } else { 0 };
+        let c1 = if c.i + 1 < b.len() { b[c.i + 1] } else { 0 };
+        if c0 == b'{' {
+            c.lit(b, b"{\"regular\":");
+            let r = c.num(b);
+            c.lit(b, b"}");
+            if r > u32::MAX as u64 {
+                c.ok = false;
+            } else {
+                h = Hints::Regular(r as u32);
+            }
+        } else if c1 == b'a' {
+            c.lit(b, b"\"abbrev\"");
+            h = Hints::Abbrev;
+        } else {
+            c.lit(b, b"\"opaque\"");
+        }
+    }
+    h
+}
+
+/// Reads the safety of a definition: `"safe"`, `"unsafe"` or `"partial"`.
+fn fast_safety(c: &mut Cur, b: &[u8]) -> Safety {
+    let mut s = Safety::Safe;
+    if c.ok {
+        let c1 = if c.i + 1 < b.len() { b[c.i + 1] } else { 0 };
+        if c1 == b'u' {
+            c.lit(b, b"\"unsafe\"");
+            s = Safety::Unsafe;
+        } else if c1 == b'p' {
+            c.lit(b, b"\"partial\"");
+            s = Safety::Partial;
+        } else {
+            c.lit(b, b"\"safe\"");
+        }
+    }
+    s
 }
 
 #[cfg(test)]

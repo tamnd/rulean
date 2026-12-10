@@ -349,6 +349,21 @@ impl Parser {
     }
 
     fn record(&mut self, store: &mut Store, b: &[u8]) -> Option<Decl> {
+        // Line 1 must be the meta line, and the fast path has no form for it.
+        let d = if self.fast && self.line != 1 {
+            self.fast_decl(b)
+        } else {
+            None
+        };
+        if matches!(d, Some(_)) {
+            d
+        } else {
+            self.record_json(store, b)
+        }
+    }
+
+    /// Reads a record with the general JSON scanner.
+    fn record_json(&mut self, store: &mut Store, b: &[u8]) -> Option<Decl> {
         if b.len() == 0 {
             self.fail(ErrorKind::EmptyLine);
             return None;

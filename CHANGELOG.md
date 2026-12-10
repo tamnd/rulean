@@ -4,6 +4,28 @@ All changes that a user can see are in this file. The format follows Keep a Chan
 
 ## [Unreleased]
 
+## [0.11.3] - 2026-12-10
+
+This release is a step of the milestone M14 (#354). The PGO build is now trained on `init` too, engine V keeps its session longer and has larger memos, and the parse reads the usual lines with less general code. On the PGO build with one thread, `init` now uses 38.71 G instructions and `std` uses 68.47 G, against 41.25 G and 74.69 G at v0.11.2. `--confirm all` gives 0 disagreements on `init`, `std` and the Arena tests.
+
+### Changed
+
+- `scripts/pgo-build.sh` makes the export of `init` with `leanexport` of the official Lean 4.36.0 release, checks its digest, and adds it to the training set on Linux. On the PGO build, `init` goes from 41.25 G to 40.67 G instructions and `std` goes from 74.68 G to 73.47 G (#365).
+- The session limit of engine V is now one eighth of the memory budget of each checker, from 512 MiB to 2048 MiB, and the arena bound of one check is the growth from the start of the check. `init` and `std` have no session reset now (#368).
+- The largest eval memo of engine V has 2^22 entries and the largest equality cache has 2^20 entries. `std` uses 1.35% fewer instructions (#369).
+- The parse reads an `app` line with word compares and reads each number from one word. The `app` intern has a short path for a store with no base and no epochs. The parse of `init` goes from 8.74 G to 7.01 G instructions, and the checks of `init` and `std` use 4.05% and 3.59% fewer instructions (#370).
+- The loop of the lines does not make the result of a line that the fast path read with no error, and `lam` and `forallE` lines get the short intern. The parse of `init` goes from 7.01 G to 6.59 G instructions, and the checks of `init` and `std` each use 1.07% fewer instructions (#372).
+
+### Fixed
+
+- The `wide` clippy job and the work gate of the `lake comparator` job pass again. The work baseline has the counts after the derived rules of M14 and the memo sizes of #369 (#366, #371).
+
+### Documentation
+
+- The spec sections perf/19.35 and 19.36 give the profile of `std` with the PGO build and the measures of the training sets (#365).
+- The spec sections perf/19.37 and 19.38 give the session limit and the memo sizes of engine V (#368, #369).
+- The spec sections perf/05.10 and 05.11 give the profile of the parse, the word read of the `app` line, the short intern paths and the measures (#370, #372).
+
 ## [0.11.2] - 2026-12-09
 
 This release is a step of the milestone M14 (#354). Engine G now runs on open terms, engine V gives closed computations to engine G, the compare of two argument lists looks at the atoms first, and the derived rules of engine V can call themselves. On a build without PGO, `init` now uses 45.47 G instructions and `std` uses 82.11 G, against 45.48 G and 82.64 G at v0.11.0. `--confirm all` gives 0 disagreements on `init`, `std` and the Arena tests.

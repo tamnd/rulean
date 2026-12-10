@@ -171,3 +171,25 @@ The measures are on server3 (`instructions:u`, all threads). These checks do not
 | Std, check | 75.30 G | 74.82 G (-0.64%) | 74.49 G (-1.07%) |
 
 Each change alone is less than 1% of the check. They are one step, because both remove the general code from the path of the usual line of 05.10, and the step together gives 1.07% on Init and on Std. The perf set goes from 51.15 G to 51.07 G (-0.15%), no file of the perf set is slower by more than 0.2%, and the verdicts do not change.
+
+## 05.12 The declaration lines (measured, not merged)
+
+After 05.11, a callgrind profile of the parse of Std showed that `Parser::record` used 1.007 G for its 101,251 calls, about 9,900 instructions for each call. Nearly each call is a `thm`, `def` or `opaque` line, and these lines went through the general JSON scanner. Lean4export writes these lines with the keys in a fixed order, so they have fixed forms such as `{"thm":{"all":[N],"levelParams":[..],"name":N,"type":N,"value":N}}`.
+
+We made a test change. `Parser::fast_decl` reads the three forms with `Cur`, as the fast path of 05.3 reads the lines of the tables. A line that is not in a fixed form, for example a line with the keys in a different order, an extra key or a number with a leading zero, goes to the general scanner, which is not changed. A `thm` value can be the mark of a skipped value line (spec 20.5), and the type and the value of a `def` or an `opaque` cannot. The tests compare the two paths on 7 declaration lines of each form and on 22 changed lines.
+
+With the change, `record` used 0.298 G on Std. The measures are on server3 (`instructions:u`, all threads, `--threads 1`, no report):
+
+| Run | Before | After |
+|---|---|---|
+| Init, parse only | 6.587 G | 6.187 G |
+| Std, parse only | 11.156 G | 10.449 G |
+| Init, check | 42.097 G | 41.697 G (-0.95%) |
+| Std, check | 74.492 G | 73.784 G (-0.95%) |
+| Init, check, PGO build | 38.71 G | 38.44 G (-0.69%) |
+| Std, check, PGO build | 68.47 G | 67.99 G (-0.70%) |
+| Perf set, check, PGO build | 45.06 G | 45.02 G |
+
+No file of the perf set is slower, and the verdicts do not change. But the step gives less than 1% of the check on each measure, so it is not merged (the rule of milestone M14). The code stays on the branch `perf/decl-words`.
+
+The parse is now a small part of the check. Without the digest thread, the parse of Std uses about 7 G of the 74 G of the check, and `Cur::num` already reads a number from one word with `word_num`. So a step of 1% or more must come from the engines and not from the parse. The PGO measure of Std (68.47 G) is 0.4% above the target of 68.2 G, and we look for this step in the engines (spec 19).
